@@ -15,6 +15,7 @@ import hochladen
 PASSWORT = "test-passwort-123"
 TOR = {"X-KB": "1"}
 GEFRAGT = []  # (Modell, mit Schluessel) in der Reihenfolge der Anfragen
+KAPUTT = set()  # Modelle, deren Antwort abgeschnitten kommt
 
 
 class Attrappe(BaseHTTPRequestHandler):
@@ -35,6 +36,8 @@ class Attrappe(BaseHTTPRequestHandler):
         q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         GEFRAGT.append((q["model"], self.headers.get("Authorization")))
         time.sleep(1)  # so lange "denkt" das Modell
+        if q["model"] in KAPUTT:
+            return self.antwort(200, {"choices": [{"finish_reason": "length", "message": {"content": ""}}]})
         inhalt = {"eintraege": [{"text": "Anna Meyer", "personen": [{"name": "Anna Meyer", "rolle": "x"}]}], "tags": ["Meyer", "Taufen"]}
         self.antwort(200, {"choices": [{"message": {"content": json.dumps(inhalt)}}], "usage": {}})
 
@@ -359,6 +362,14 @@ def main():
             assert [m for m, _ in GEFRAGT] == ["leser-a"] * 4 + ["leser-b"] * 4, GEFRAGT  # erst alle Seiten 1x, dann 2x
             assert GEFRAGT[0][1] == "Bearer lm-geheim"
             assert modelle(gpu_buch, "Bild_7_l") == ["lmstudio:leser-a", "lmstudio:leser-b"]
+            # scheitert nur der 2. Leser, bleibt die Seite mit der 1. Lesung und sagt das
+            KAPUTT.add("leser-b")
+            scan(t / "scans" / gpu_buch / "Bild_3.jpg", falz=True, farbe=130)
+            hole("/buecher")
+            assert sende("/start", {"buecher": [gpu_buch], "gratis": True}).ok and warte()["text"] == "Fertig"
+            KAPUTT.clear()
+            assert modelle(gpu_buch, "Bild_3_l") == ["lmstudio:leser-a"]
+            assert "Nur ein Leser" in hole("/seite", params={"buch": gpu_buch, "seite": "Bild_3_l"}).json()["alt"]["warnungen"][0]
             assert sende("/rollen", {}).ok
 
             # 2. Leser "Automatisch": die lokalen Modelle und die Cloud werden geprueft, der beste bleibt

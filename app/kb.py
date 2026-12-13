@@ -503,6 +503,8 @@ def frage_eins(modell, prompt, bild, kontingent=False, versuche=5):
     if dienst == "lmstudio":
         lmstudio_laden(name, url, kopf)
         body["reasoning_effort"] = "none"  # langes "Nachdenken" kostet lokal Minuten je Seite
+    if lokal(modell) and nur_text(modell):
+        body["max_tokens"] = 6000  # eine Seite braucht rund 1000; wer mehr schreibt, haengt in einer Wiederholung
     if lokal(modell):  # lokal dauert eine Seite Minuten: die Antwort stueckweise holen und den Stand zeigen
         body.update(stream=True, stream_options={"include_usage": True})
     grund = ""
@@ -533,6 +535,10 @@ def frage_eins(modell, prompt, bild, kontingent=False, versuche=5):
             wahl = antwort["choices"][0]
             if wahl.get("finish_reason") == "length":
                 merke("abgeschnitten")
+                # OCR-Modelle bleiben manchmal in einer Wiederholung haengen: einmal mit Strafe dafuer neu
+                if lokal(modell) and nur_text(modell) and "repeat_penalty" not in body and versuch + 1 < versuche:
+                    body["repeat_penalty"] = 1.1
+                    continue
                 raise SeiteUnlesbar(f"{modell}: Antwort abgeschnitten")
             text = wahl["message"]["content"]
             gelesen = {"eintraege": [{"text": text.strip()}]} if nur_text(modell) else parse(text)
@@ -1016,6 +1022,7 @@ def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
         if ziel.exists() or nur not in (None, kurz):
             continue
         fehler = ordner / "fehler" / f"{name}.txt"
+        ohne_zweiten = ""
         try:
             print(f"  {buch} {name}")
             info_ = dict(buch=buch, seite=name, bild=bild)
@@ -1028,8 +1035,14 @@ def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
                     roh.parent.mkdir(exist_ok=True)
                     ohne = [x["modell"] for x in lesungen]
                     aufgabe = ("leser1", "leser2")[i]
-                    with wofuer(aufgabe=aufgabe, buch=buch, seite=name):
-                        d = frage(m, prompt, bild, ohne=ohne, ersatz=ersatz(aufgabe))
+                    try:
+                        with wofuer(aufgabe=aufgabe, buch=buch, seite=name):
+                            d = frage(m, prompt, bild, ohne=ohne, ersatz=ersatz(aufgabe))
+                    except SeiteUnlesbar as e:
+                        if i == 0:
+                            raise
+                        ohne_zweiten = str(e)  # die 1. Lesung steht: die Seite deshalb nicht verlieren
+                        break
                     roh.write_text(json.dumps({"modell": m, **d}, ensure_ascii=False, indent=1), encoding="utf-8")
                 lesungen.append(json.loads(roh.read_text(encoding="utf-8")))
             if bis is not None:
@@ -1064,6 +1077,8 @@ def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
             warn = pruefe(d["eintraege"], titel)
             if ang:
                 warn.append("Am Bildrand abgeschnitten: " + "; ".join(ang[:6]))
+            if ohne_zweiten:
+                warn.insert(0, f"Nur ein Leser, die 2. Lesung ging nicht ({ohne_zweiten})")
             if zweit and not richter:
                 warn.insert(0, "Ohne Schiedsrichter gelesen: markierte Woerter selbst pruefen")
             d.update(quelle=str(pfad), seite=seite, uebereinstimmung=gleich, warnungen=warn,
@@ -1368,6 +1383,17 @@ def selbsttest():
                 frage_eins(neu + ":m", "", b"", versuche=1)
         except (SystemExit, SeiteUnlesbar):
             pass
+    # OCR-Modell in einer Wiederholung: zweiter Versuch mit Strafe dafuer
+    koerper = []
+
+    def schleife(url, json, **kw):
+        koerper.append(dict(json))
+        d = {"choices": [{"finish_reason": "stop" if "repeat_penalty" in json else "length", "message": {"content": "Anna"}}]}
+        return type("R", (), {"status_code": 200, "headers": {}, "json": lambda s: d, "raise_for_status": lambda s: None})()
+
+    protokolliere, requests.post = lambda art, **kw: None, schleife
+    assert frage_eins(neu + ":ocr", "", b"")["eintraege"] == [{"text": "Anna"}]
+    assert [k.get("repeat_penalty") for k in koerper] == [None, 1.1] and koerper[0]["max_tokens"] == 6000, koerper
     protokolliere, verbrauch, requests.post = echt3
     assert [(g["ergebnis"], g["aufgabe"]) for g in gemerkt] == [("ok", "leser1"), ("abgeschnitten", "leser1"), ("unlesbar", "leser1")], gemerkt
     dienst_entfernen(neu)
