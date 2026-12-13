@@ -27,14 +27,14 @@ dienen als Maßstab dafür, wie nah die Modelle an der richtigen Lesung sind.
 
 Läuft als Container auf Unraid; die Docker-Fassung ist die Hauptfassung (das Windows-Programm bleibt, wie es ist).
 Scans liegen in einer Freigabe, ein Unterordner je Buch. Bücher werden von Hand oder täglich nach Plan verarbeitet.
-Ein Windows-PC mit NVIDIA-Karte kann als zweiter Leser mitlesen. Ergebnisse gibt es als PDF, Text und Personenliste.
+Modelle auf dem eigenen PC (LM Studio) können mitlesen. Ergebnisse gibt es als PDF, Text und Personenliste.
 
 ## Capabilities and Constraints
 
 Vorhanden:
 - Stapelverarbeitung mit Fortschritt, Anhalten, täglicher Lauf, Neuscan mit Vergleich alt/neu.
 - Korrigieren einer Seite von Hand, Messung der Nähe zu den Korrekturen, Verbrauchsanzeige.
-- KI-Zugang nur über OmniRoute; Schalter „Nur kostenlose Modelle“; optionaler GPU-Leser auf einem PC.
+- KI-Zugang über OmniRoute, direkte API-Keys oder lokale Modelle (LM Studio, Ollama); Schalter „Nur kostenlose Modelle“.
 
 Gewünscht, noch nicht vorhanden:
 - Übersichtliche Einstellung, welche KI welche Aufgabe übernimmt (erster Leser, zweiter Leser, Schiedsrichter).
@@ -57,7 +57,8 @@ Offen:
 ## Brand Commitments
 
 Name „Kurrentrixx“ (früher „Kurrentleser“). Logo: `app/logo.png`,
-dunkelblaue Kachel mit verschwommener Handschrift, die zu klarer Schrift wird. Oberfläche und Texte auf Deutsch.
+dunkelblaue Kachel, darauf cremefarben eine Kurrentzeile, die zu klaren Druckzeilen wird (#14245c, #f6efe0).
+Vorlagen in `marke/`, fuer das Browser-Symbol die vereinfachte Fassung `app/favicon.png`. Oberfläche und Texte auf Deutsch.
 
 ## Evidence on Hand
 

@@ -6,7 +6,7 @@ python kb.py bewerten        Modelle gegen deine Korrekturen messen
 python kb.py selbsttest
 Fertige Schritte werden uebersprungen: nach Abbruch einfach neu starten.
 """
-import base64, csv, difflib, io, json, os, re, shutil, sys, textwrap, threading, time
+import itertools, base64, csv, difflib, io, json, os, re, shutil, sys, textwrap, threading, time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -36,8 +36,46 @@ def ordner_setzen():
 ordner_setzen()
 
 
+# ---- Mehrere gleichzeitig: je Buch kommt eines nach dem anderen dran, und nie liegt eine halbe Datei da ----
+_sperren = {}
+
+
+def sperre(buch):
+    """Alles, was Dateien eines Buchs liest und zurueckschreibt, laeuft darunter (auch verschachtelt)."""
+    return _sperren.setdefault(buch, threading.RLock())
+
+
+def schreibe(ziel, inhalt):
+    """Erst daneben schreiben, dann tauschen. Windows verweigert das Tauschen, solange jemand liest: kurz warten."""
+    neu = ziel.with_name(f"{ziel.name}.{threading.get_ident()}.neu")
+    if isinstance(inhalt, str):
+        neu.write_text(inhalt, encoding="utf-8")
+    else:
+        neu.write_bytes(inhalt)
+    for versuch in itertools.count():
+        try:
+            return os.replace(neu, ziel)
+        except PermissionError:
+            if versuch > 100:
+                neu.unlink(missing_ok=True)
+                raise
+            time.sleep(0.02)
+
+
+_einst_sperre = threading.Lock()
+
+
 def speichere_einst():
-    EINST.write_text(json.dumps(einst, ensure_ascii=False, indent=1), encoding="utf-8")
+    with _einst_sperre:
+        for versuch in itertools.count():
+            try:
+                text = json.dumps(einst, ensure_ascii=False, indent=1)
+                break
+            except RuntimeError:  # "dictionary changed size during iteration"
+                if versuch > 100:
+                    raise
+        schreibe(EINST, text)
+        EINST.chmod(0o600)  # enthaelt API-Keys
 
 
 def ordner_aendern(quelle="", ausgabe=""):
@@ -59,22 +97,31 @@ def ordner_aendern(quelle="", ausgabe=""):
     abgleichen()
 
 
+_abgleich_sperre = threading.Lock()
+
+
 def abgleichen():
     """Quelle einlesen und das Register nachfuehren; verschobene Eingangsordner ziehen ihre Ergebnisse mit."""
+    with _abgleich_sperre:
+        return _abgleichen()
+
+
+def _abgleichen():
     global BUECHER, INFO, HINWEISE
-    BUECHER, INFO, HINWEISE = [], {}, []
+    buecher, info, hinweise = [], {}, []  # erst fertig bauen: andere Anfragen sehen nie eine leere Liste
     if not QUELLE.is_dir():
-        HINWEISE.append(f"Quellordner nicht gefunden: {QUELLE}. Unter 'Ordner' den neuen Ort angeben.")
+        hinweise.append(f"Quellordner nicht gefunden: {QUELLE}. Unter 'Ordner' den neuen Ort angeben.")
     elif einst.get("gesehen") == str(AUS) and not (AUS / register.DATEI).exists():
-        HINWEISE.append(f"Ausgabeordner nicht gefunden: {AUS}. Wurde er verschoben? Unter 'Ordner' den neuen Ort angeben, "
+        hinweise.append(f"Ausgabeordner nicht gefunden: {AUS}. Wurde er verschoben? Unter 'Ordner' den neuen Ort angeben, "
                         "sonst wird alles noch einmal gelesen.")
     else:
-        INFO, HINWEISE, neu = register.abgleich(QUELLE, AUS)
-        BUECHER = list(INFO)
+        info, hinweise, neu = register.abgleich(QUELLE, AUS)
+        buecher = list(info)
         EREIGNISSE.extend(neu)
         if einst.get("gesehen") != str(AUS):
             einst["gesehen"] = str(AUS)
             speichere_einst()
+    BUECHER, INFO, HINWEISE = buecher, info, hinweise
     return BUECHER
 
 
@@ -97,6 +144,162 @@ def korrektur(buch, name):
 
 OMNI = os.environ.get("OMNIROUTE_URL") or einst.get("omniroute", "http://localhost:20128/v1")
 
+# Alle Dienste sprechen die OpenAI-Schnittstelle. Adresse und Key kommen aus den Einstellungen.
+DIENSTE = {"omniroute": ("OmniRoute", OMNI), "lmstudio": ("LM Studio (lokal)", "http://localhost:1234/v1"),
+           "ollama": ("Ollama (lokal)", "http://localhost:11434/v1"),
+           "gemini": ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
+           "openai": ("OpenAI", "https://api.openai.com/v1"), "anthropic": ("Anthropic", "https://api.anthropic.com/v1")}
+LOKAL = ("lmstudio", "ollama")
+AUFGABEN = ("leser1", "leser2", "schiedsrichter", "tags")
+
+
+def alle_dienste():
+    """Die festen Dienste und die selbst hinzugefuegten: {id: (Name, Standardadresse)}."""
+    eigene = {d: (e["name"], "") for d, e in einst.get("dienste", {}).items() if d not in DIENSTE and e.get("name")}
+    return {**DIENSTE, **eigene}
+
+
+def adresse(dienst):
+    return einst.get("dienste", {}).get(dienst, {}).get("url") or alle_dienste()[dienst][1]
+
+
+def schluessel(dienst):
+    k = einst.get("dienste", {}).get(dienst, {}).get("key", "")
+    if not k and dienst == "omniroute" and adresse(dienst) == OMNI:  # Key aus der Umgebung nie an eine andere Adresse
+        k = api_key()
+    return k
+
+
+def zugang(dienst):
+    """(Adresse, Header) fuer einen Dienst."""
+    url, k = adresse(dienst), schluessel(dienst)
+    if not url:
+        sys.exit(f"{alle_dienste()[dienst][0]}: keine Adresse, unter Einstellungen eintragen")
+    kopf = {"Authorization": "Bearer " + k} if k else {}
+    if dienst == "anthropic" and k:
+        kopf.update({"x-api-key": k, "anthropic-version": "2023-06-01"})
+    return url.rstrip("/"), kopf
+
+
+def dienst_speichern(dienst, url, key, name="", ist_lokal=False):
+    """dienst="" legt einen neuen eigenen Dienst an. Gibt die id zurueck."""
+    name, neu = " ".join(name.split())[:40], not dienst
+    if neu:
+        if not name or not url.strip():
+            raise ValueError("Name und Adresse angeben")
+        dienst = "eigen-" + os.urandom(4).hex()
+    elif dienst not in alle_dienste():
+        raise ValueError("unbekannter Dienst")
+    url = url.strip().rstrip("/")
+    if url and not re.fullmatch(r"https?://[A-Za-z0-9.\-_\[\]:]+(/[A-Za-z0-9.\-_/]*)?", url):
+        raise ValueError("Adresse bitte als http://name:port/v1 angeben")
+    alle = einst.setdefault("dienste", {})
+    alt = alle.get(dienst, {})
+    gleiche = not neu and (url or alle_dienste()[dienst][1]) == adresse(dienst)
+    # ein gespeicherter Key geht nie an eine neue Adresse; "-" loescht ihn
+    key = "" if key.strip() == "-" else key.strip() or (alt.get("key", "") if gleiche else "")
+    eigen = {} if dienst in DIENSTE else {"name": name or alt["name"], "lokal": bool(ist_lokal)}
+    alle[dienst] = {"url": url, "key": key, **eigen}
+    speichere_einst()
+    return dienst
+
+
+def dienst_entfernen(dienst):
+    """Nur eigene Dienste; Aufgaben, die ihn nutzten, laufen danach wieder automatisch."""
+    if dienst in DIENSTE or dienst not in alle_dienste():
+        raise ValueError("dieser Dienst laesst sich nicht entfernen")
+    del einst["dienste"][dienst]
+    einst["rollen"] = {a: {**r, "ersatz": [e for e in r.get("ersatz", []) if e["dienst"] != dienst]}
+                       for a, r in einst.get("rollen", {}).items() if r.get("dienst") != dienst}
+    speichere_einst()
+
+
+def dienste_liste():
+    """Fuer die Oberflaeche: ohne die Keys selbst."""
+    return [{"id": d, "name": n, "url": adresse(d), "eigen": d not in DIENSTE,
+             "lokal": bool(einst.get("dienste", {}).get(d, {}).get("lokal")), "key": bool(einst.get("dienste", {}).get(d, {}).get("key") or
+             (d == "omniroute" and adresse(d) == OMNI and os.environ.get("OMNIROUTE_API_KEY")))} for d, (n, _) in alle_dienste().items()]
+
+
+def modelle_von(dienst):
+    if dienst not in alle_dienste():
+        raise ValueError("unbekannter Dienst")
+    try:
+        url, kopf = zugang(dienst)
+        r = requests.get(url + "/models", headers=kopf, timeout=10)
+        r.raise_for_status()
+        return sorted(str(m["id"]) for m in r.json()["data"])
+    except requests.ConnectionError:
+        raise ValueError(f"Keine Verbindung zu {adresse(dienst)}. Läuft der Server? (LM Studio: Developer → Start Server)")
+    except requests.HTTPError as e:
+        raise ValueError(f"Der Dienst lehnt die Anfrage ab (Fehler {e.response.status_code}). API-Key und Adresse pruefen.")
+    except (SystemExit, requests.RequestException, ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"Keine Verbindung: {e}")
+
+
+_favoriten_sperre = threading.Lock()
+
+
+def favorit_setzen(modell, an):
+    """Gemerkte Modelle stehen in jeder Auswahl oben."""
+    if not bekanntes_modell(modell) or len(modell) > 300:
+        raise ValueError("unbekanntes Modell")
+    with _favoriten_sperre:
+        liste = [m for m in einst.get("favoriten", []) if m != modell] + ([modell] if an else [])
+        einst["favoriten"] = liste
+        speichere_einst()
+    return liste
+
+
+def rollen_speichern(q):
+    def eintrag(r, aufgabe):
+        d, m = str(r.get("dienst", "")), str(r.get("modell", "")).strip()
+        if d not in alle_dienste() or not m:
+            raise ValueError("zu jedem gewaehlten Dienst gehoert ein Modell")
+        return {"dienst": d, "modell": m, "nurtext": bool(r.get("nurtext")) and aufgabe.startswith("leser")}
+
+    neu = {}
+    for a in AUFGABEN:
+        r = q.get(a) or {}
+        d = str(r.get("dienst", ""))
+        if d == "keiner" and a in ("leser2", "schiedsrichter"):
+            neu[a] = {"dienst": d}
+        elif d:
+            neu[a] = {**eintrag(r, a), "ersatz": [eintrag(e, a) for e in r.get("ersatz") or [] if e.get("dienst")]}
+    einst["rollen"] = neu
+    speichere_einst()
+
+
+def ersatz(aufgabe):
+    """Was der Reihe nach einspringt, wenn das Kontingent des gewaehlten Modells aufgebraucht ist."""
+    return [f"{e['dienst']}:{e['modell']}" for e in einst.get("rollen", {}).get(aufgabe, {}).get("ersatz", [])]
+
+
+def wahl(aufgabe, sonst):
+    """Modell fuer eine Aufgabe: 'dienst:modell' aus den Einstellungen, None = abgeschaltet, sonst die Automatik."""
+    r = einst.get("rollen", {}).get(aufgabe, {})
+    if r.get("dienst") == "keiner":
+        return None
+    return f"{r['dienst']}:{r['modell']}" if r.get("dienst") else sonst
+
+
+def nur_text(modell):
+    """OCR-Modelle (z.B. LightOnOCR) bekommen nur das Bild und antworten mit reinem Text."""
+    alle = [e for r in einst.get("rollen", {}).values() for e in (r, *r.get("ersatz", []))]
+    passend = [e for e in alle if f"{e.get('dienst')}:{e.get('modell')}" == modell]
+    if passend:
+        return any(e.get("nurtext") for e in passend)
+    return "ocr" in modell.partition(":")[2].lower()  # selbst gefundene Modelle: am Namen erkennen
+
+
+def lokal(modell):
+    d = (modell or "").partition(":")[0]
+    return d in LOKAL or bool(einst.get("dienste", {}).get(d, {}).get("lokal"))
+
+
+def kostenlos(modell):
+    return lokal(modell) or modell.removeprefix("omniroute:") in GRATIS
+
 # Erster Leser = Ergebnis. Eigener Google-Schluessel; Gratisstufe nur 20 Anfragen/Tag. Flash Lite erfindet zu viel.
 # Google zaehlt das Gratislimit je Modell (ca. 20/Tag): ist eines leer, kommt das naechste dran.
 GRATIS = ["gemini/gemini-3.8-flash", "gemini/gemini-3.7-flash", "gemini/gemini-4-hydrogen",
@@ -109,8 +312,6 @@ ABO = ["github/gemini-3.8-flash", "github/gemini-4-hydrogen", "github/claude-son
 ZWEITLESER = ABO[2:]  # andere Modellfamilie als der erste Leser, damit sie nicht dieselben Fehler machen
 LESER = [GRATIS[0], ZWEITLESER[0]]
 SCHIEDSRICHTER = "cc/claude-opus-5-5"
-# 19. Jh.: zweiter Leser ist TrOCR Kurrent auf der GPU (lokal.py). Aeltere Schrift liest es zu schlecht.
-GPU_ZWEITLESER = ("1801-1859", "1860-1885", "Ehestiftungen")
 SCHWELLE = 0.92  # darunter entscheidet der Schiedsrichter
 
 SEITE_DOPPELT = "Das Bild zeigt die {seite} Seite einer Doppelseite. Ignoriere angeschnittenen Text der Nachbarseite und das Wasserzeichen."
@@ -142,16 +343,15 @@ Unbekannte Felder leer lassen."""
 PROMPTS = {"kirchenbuch": PROMPT, "freitext": FREITEXT}
 
 
-nur_gratis = False  # True: nur Gratismodelle und GPU, kein Abo, kein Schiedsrichter
+nur_gratis = False  # True: nur kostenlose Modelle, kein Abo, kein Schiedsrichter
 melde = lambda **kw: None  # die GUI haengt hier ihre Fortschrittsanzeige ein
-# GPU-Leser auf dem PC: die GUI haengt ihren PC-Helfer ein. Ohne ihn liest ein Cloud-Modell als Zweiter.
-gpu_da = lambda: False
-gpu_lies = None
+warte = lambda sekunden: time.sleep(sekunden)  # die GUI bricht die Wartezeit bei "Anhalten" ab
+zaehle = lambda token, sekunden: None  # ebenso: wie weit die laufende Antwort ist
 
 
 def verbrauch(modell=None, **mess):
     """Nutzung dieses Werkzeugs je Modell und Google-Tag (Wechsel 9 Uhr deutscher Zeit): n Antworten, ein/aus Tokens,
-    sek Rechenzeit, vram = GPU-Speicherspitze in MB. Aeltere Staende ohne Details (nur eine Zahl) werden uebernommen."""
+    sek Rechenzeit. Aeltere Staende ohne Details (nur eine Zahl) werden uebernommen."""
     with _sperre:
         f = DATEN / "verbrauch.json"
         alle = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
@@ -161,7 +361,7 @@ def verbrauch(modell=None, **mess):
             z = tag.setdefault(modell, {})
             z["n"] = z.get("n", 0) + 1
             for k, v in mess.items():
-                z[k] = max(z.get(k, 0), v) if k == "vram" else round(z.get(k, 0) + v, 1)
+                z[k] = round(z.get(k, 0) + v, 1)
             alle[heute] = tag
             f.write_text(json.dumps(alle, indent=1), encoding="utf-8")
         return tag
@@ -177,7 +377,7 @@ def api_key():
         except OSError:
             pass
     if not k:
-        sys.exit("OMNIROUTE_API_KEY fehlt, siehe ANLEITUNG.md")
+        sys.exit("API-Key fuer OmniRoute fehlt, unter Einstellungen eintragen")
     return k
 
 
@@ -192,9 +392,55 @@ class SeiteUnlesbar(Exception):
     """Ein Modell liefert fuer diese Seite nichts Brauchbares (z.B. Antwort abgeschnitten). Dasselbe noch einmal zu fragen hilft nicht."""
 
 
-def frage(modell, prompt, bild, ohne=()):
+KONTEXT = 16384  # Bild, Anweisung und Antwort einer Seite
+
+
+def lmstudio_laden(name, url, kopf):
+    """Andere Sprachmodelle raus, dieses mit genug Kontext laden. Ohne die Schnittstelle laedt LM Studio selbst."""
+    basis = url.removesuffix("/v1") + "/api/v1/models"
+    try:
+        r = requests.get(basis, headers=kopf, timeout=10)
+        r.raise_for_status()
+        alle = r.json()["models"]
+        ziel = next(m for m in alle if m["key"] == name)
+        kontext = min(KONTEXT, ziel.get("max_context_length") or KONTEXT)
+        if any(i["config"]["context_length"] >= kontext for i in ziel["loaded_instances"]):
+            return
+        for m in alle:
+            if m.get("type") == "llm":
+                for i in m["loaded_instances"]:
+                    requests.post(basis + "/unload", json={"instance_id": i["id"]}, headers=kopf, timeout=60).raise_for_status()
+        requests.post(basis + "/load", json={"model": name, "context_length": kontext}, headers=kopf, timeout=900).raise_for_status()
+    except (requests.RequestException, ValueError, KeyError, TypeError, StopIteration) as e:
+        print(f"    LM Studio laedt selbst ({type(e).__name__})")
+
+
+def stueckweise(r):
+    """Antwort, die Wort fuer Wort kommt, mitzaehlen und zur gewohnten Form zusammensetzen (ein Stueck ist etwa ein Token)."""
+    text, ende, usage, n, start = [], None, {}, 0, None
+    zaehle(0, 0)
+    for zeile in r.iter_lines():
+        if not zeile.startswith(b"data:") or zeile.endswith(b"[DONE]"):
+            continue
+        d = json.loads(zeile[5:])
+        usage = d.get("usage") or usage
+        for w in d.get("choices") or []:
+            teil = w.get("delta") or {}
+            ende = w.get("finish_reason") or ende
+            if teil.get("content") or teil.get("reasoning_content"):
+                text.append(teil.get("content") or "")
+                start, n = start or time.time(), n + 1
+                zaehle(n, time.time() - start)
+    if ende is None:
+        raise ValueError("Antwort brach ab")
+    return {"choices": [{"finish_reason": ende, "message": {"content": "".join(text)}}], "usage": usage}
+
+
+def frage(modell, prompt, bild, ohne=(), ersatz=()):
     """Gratis- und Abo-Modelle sind Ketten: ist eines am Limit, kommt das naechste, Kostenloses immer zuerst."""
-    if modell in GRATIS:
+    if ersatz:  # selbst gewaehlte Reihenfolge
+        kette = [m for m in (modell, *ersatz) if not nur_gratis or kostenlos(m)]
+    elif modell in GRATIS:
         kette = GRATIS + ([] if nur_gratis else ABO)
     elif modell in ZWEITLESER:
         kette = ZWEITLESER
@@ -216,44 +462,54 @@ def frage(modell, prompt, bild, ohne=()):
     if gescheitert:
         raise SeiteUnlesbar("; ".join(gescheitert))
     sys.exit("Alle Gratismodelle am Limit. Morgen neu starten oder ohne Haken bei 'Nur kostenlos'. Fertiges bleibt erhalten."
-             if nur_gratis else "Alle Modelle am Limit. Spaeter neu starten, Fertiges bleibt erhalten.")
+             if nur_gratis else "Alle Modelle am Limit. Später neu starten, Fertiges bleibt erhalten.")
 
 
-def frage_eins(modell, prompt, bild, kontingent=False):
+def frage_eins(modell, prompt, bild, kontingent=False, versuche=5):
     """Gibt bei kontingent=True None zurueck, wenn das Modell zweimal mit 402/429/503 antwortet."""
     voll = 0
-    if modell.startswith("trocr/"):
-        t0 = time.time()
-        zeilen, vram = gpu_lies(bild, modell[6:])
-        verbrauch(modell, sek=time.time() - t0, vram=vram)
-        return {"eintraege": [{"text": "\n".join(zeilen)}]}
-    url, name, kopf = OMNI, modell, {"Authorization": "Bearer " + api_key()}
-    body = {"model": name, "stream": False, "max_tokens": 16000, "messages": [{"role": "user", "content": [
-        {"type": "text", "text": prompt},
-        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(bild).decode()}}]}]}
-    for versuch in range(5):
+    dienst, _, name = modell.partition(":")
+    if dienst not in alle_dienste() or not name:  # Automatik: Modellnamen ohne Dienst laufen ueber OmniRoute
+        dienst, name = "omniroute", modell
+    url, kopf = zugang(dienst)
+    inhalt = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(bild).decode()}}]
+    if not nur_text(modell):
+        inhalt.insert(0, {"type": "text", "text": prompt})
+    body = {"model": name, "stream": False, "max_tokens": 16000, "messages": [{"role": "user", "content": inhalt}]}
+    if dienst == "lmstudio":
+        lmstudio_laden(name, url, kopf)
+        body["reasoning_effort"] = "none"  # langes "Nachdenken" kostet lokal Minuten je Seite
+    if lokal(modell):  # lokal dauert eine Seite Minuten: die Antwort stueckweise holen und den Stand zeigen
+        body.update(stream=True, stream_options={"include_usage": True})
+    grund = ""
+    for versuch in range(versuche):
         try:
             t0 = time.time()
-            r = requests.post(url + "/chat/completions", json=body, headers=kopf, timeout=900)
+            r = requests.post(url + "/chat/completions", json=body, headers=kopf, stream=body["stream"], timeout=7200 if lokal(modell) else 900)  # grosse lokale Modelle sind langsam
             if r.status_code in (401, 403):
-                sys.exit(f"{modell}: Zugriff verweigert ({r.status_code}), Key pruefen")
+                sys.exit(f"{modell}: Zugriff verweigert ({r.status_code}), Key unter Einstellungen pruefen")
             if kontingent and r.status_code in (402, 429, 503):
                 voll += 1
                 if voll == 2:
                     return None
-                time.sleep(65)  # koennte nur das Minutenlimit sein
+                warte(65)  # koennte nur das Minutenlimit sein
                 continue
             r.raise_for_status()
-            u = r.json().get("usage") or {}  # nicht jeder Anbieter meldet Tokens
+            # ein Dienst, der das stueckweise Senden nicht kann, antwortet wie gewohnt am Stueck
+            antwort = stueckweise(r) if r.headers.get("Content-Type", "").startswith("text/event-stream") else r.json()
+            u = antwort.get("usage") or {}  # nicht jeder Anbieter meldet Tokens
             verbrauch(modell, ein=u.get("prompt_tokens", 0), aus=u.get("completion_tokens", 0), sek=time.time() - t0)
-            wahl = r.json()["choices"][0]
+            wahl = antwort["choices"][0]
             if wahl.get("finish_reason") == "length":
                 raise SeiteUnlesbar(f"{modell}: Antwort abgeschnitten")
-            return parse(wahl["message"]["content"])
+            text = wahl["message"]["content"]
+            return {"eintraege": [{"text": text.strip()}]} if nur_text(modell) else parse(text)
         except (requests.RequestException, ValueError, KeyError) as e:
             print(f"    {modell} Versuch {versuch + 1}: {e}")
-            time.sleep(15 * 2 ** versuch)
-    sys.exit(f"{modell} antwortet nicht (Kontingent leer?). Spaeter neu starten, Fertiges bleibt erhalten.")
+            grund = "keine Verbindung" if isinstance(e, requests.ConnectionError) else str(e)[:200]
+            if versuch + 1 < versuche:
+                warte(15 * 2 ** versuch)
+    sys.exit(f"{modell} antwortet nicht (Kontingent leer?). Später neu starten, Fertiges bleibt erhalten. Grund: {grund}")
 
 
 def haelften(pfad, teile="lr"):
@@ -282,10 +538,10 @@ def aehnlich(a, b):
     return difflib.SequenceMatcher(None, n(a), n(b), autojunk=False).ratio()
 
 
-def unbestaetigt(text, lokal_text):
-    """Woerter (ab 4 Buchstaben) aus text, die der GPU-Leser nicht aehnlich gelesen hat."""
+def unbestaetigt(text, zweit_text):
+    """Woerter (ab 4 Buchstaben) aus text, die der Vergleichsleser nicht aehnlich gelesen hat."""
     w = lambda s: re.findall(r"[^\W\d_]{4,}", re.sub(r"[¬=-][ \t]*\n", "", s))
-    andere = [x.lower() for x in w(lokal_text)]
+    andere = [x.lower() for x in w(zweit_text)]
     return [x for x in w(text) if not difflib.get_close_matches(x.lower(), andere, 1, 0.75)], len(w(text))
 
 
@@ -360,15 +616,292 @@ def schriftseiten(titel, d, warn):
     return seiten
 
 
-def verarbeite(pfad, ordner=None, nur=None):
+def leser(buch, einzeln=False):
+    """Wer dieses Buch liest, in der Reihenfolge der Durchgaenge. einzeln = eine Seite neu lesen, ohne Vergleich vorweg."""
+    erster = wahl("leser1", LESER[0])
+    zweiter = wahl("leser2", "auto")
+    if zweiter == "auto":  # was der Vergleich fuer dieses Buch ergeben hat, sonst die Cloud
+        ergebnis = einst.get("zweitleser", {}).get(buch, {})
+        zweiter = ergebnis.get("modell")
+        if ergebnis.get("keiner"):
+            zweiter = None
+        elif not zweiter and einzeln:  # nie ungefragt in die Cloud: die eigenen Pruefmodelle, lokale zuerst
+            eigene = [m for m in kandidaten() if not gleiches_modell(m, erster) and (kandidaten_gewaehlt() or lokal(m))]
+            zweiter = next((m for m in eigene if lokal(m)), eigene[0] if eigene else None)
+        elif not zweiter or (nur_gratis and not kostenlos(zweiter)):
+            zweiter = GRATIS[1] if nur_gratis else LESER[1]
+    modelle = [erster] + ([zweiter] if zweiter else [])
+    if nur_gratis:
+        for m in modelle:
+            if not kostenlos(m):
+                sys.exit(f"{m} kann Geld kosten: Haken 'Nur kostenlos' entfernen oder unter Einstellungen aendern")
+    return modelle
+
+
+def modell_info(dienst, timeout=5):
+    """[{id, bild, geladen, gb}] eines Dienstes; bild=None heisst unbekannt. Wirft ValueError mit Klartext."""
+    try:
+        url, kopf = zugang(dienst)
+        if dienst == "lmstudio":  # nur LM Studio sagt, ob ein Modell Bilder liest und gerade geladen ist
+            r = requests.get(url.removesuffix("/v1") + "/api/v1/models", headers=kopf, timeout=timeout)
+            if r.ok and "models" in r.json():
+                return [{"id": str(m["key"]), "bild": bool((m.get("capabilities") or {}).get("vision")),
+                         "geladen": bool(m.get("loaded_instances")), "gb": round(m.get("size_bytes", 0) / 1e9, 1)}
+                        for m in r.json()["models"] if m.get("type") == "llm"]
+        r = requests.get(url + "/models", headers=kopf, timeout=timeout)
+        r.raise_for_status()
+        return [{"id": str(m["id"]), "bild": None, "geladen": False, "gb": 0} for m in r.json()["data"]]
+    except requests.ConnectionError:
+        raise ValueError(f"Keine Verbindung zu {adresse(dienst)}. Läuft der Server?")
+    except requests.HTTPError as e:
+        raise ValueError(f"Der Dienst lehnt die Anfrage ab (Fehler {e.response.status_code})")
+    except (SystemExit, requests.RequestException, ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"Keine Verbindung: {e}")
+
+
+def eingerichtet():
+    """Dienste, die jemand gespeichert, zugeordnet oder mit einem Key versehen hat."""
+    rollen = [e for r in einst.get("rollen", {}).values() for e in (r, *r.get("ersatz", []))]
+    mit_key = [d["id"] for d in dienste_liste() if d["key"]]
+    return [d for d in alle_dienste() if d in {*einst.get("dienste", {}), *mit_key, *(e.get("dienst") for e in rollen)}]
+
+
+def pruefung():
+    """Die selbst zusammengestellten Teilnehmer beim 2. Leser; None = noch nie gewaehlt, dann gilt der Vorschlag."""
+    return {"modelle": einst.get("pruefung", {}).get("modelle")}
+
+
+def bekanntes_modell(m):
+    dienst, _, name = m.partition(":")
+    return m in (LESER[1], GRATIS[1]) or (dienst in alle_dienste() and bool(name))
+
+
+def pruefung_speichern(q):
+    modelle = q.get("modelle")
+    if not isinstance(modelle, list) or not all(bekanntes_modell(str(m)) for m in modelle):
+        raise ValueError("unbekanntes Modell: erst Dienst und Modell wählen")
+    einst["pruefung"] = {"modelle": list(dict.fromkeys(map(str, modelle)))}
+    einst.get("rollen", {}).pop("leser2", None)  # wer die Teilnehmer waehlt, will den Vergleich
+    speichere_einst()
+
+
+def moegliche_leser(kostenlos_nur=False, bekannt=None):
+    """Alle, die als zweiter Leser in Frage kaemen: Bildmodelle der lokalen Dienste und die Cloud.
+    Nie das Modell des ersten Lesers oder des Schiedsrichters: es wuerde sich selbst bestaetigen."""
+    gefunden = []
+    for d in eingerichtet():
+        if lokal(d + ":"):
+            try:
+                modelle = bekannt[d] if bekannt and d in bekannt else modell_info(d)  # schon gefragt: nicht noch einmal warten
+                gefunden += [f"{d}:{m['id']}" for m in modelle if m["bild"] is not False and "embed" not in m["id"]]
+            except ValueError:
+                pass
+    gefunden.append(GRATIS[1] if kostenlos_nur else LESER[1])
+    tabu = {wahl("leser1", LESER[0]), wahl("schiedsrichter", SCHIEDSRICHTER)}
+    return [m for m in dict.fromkeys(gefunden) if m not in tabu]
+
+
+def kandidaten():
+    """Wer in diesem Lauf antritt: die eigene Liste, sonst der Vorschlag."""
+    eigene = pruefung()["modelle"]
+    alle = moegliche_leser(nur_gratis) if eigene is None else eigene
+    return [m for m in alle if not nur_gratis or kostenlos(m)]
+
+
+def kandidaten_gewaehlt():
+    """Hat jemand Modelle eingetragen (auch wenn gerade keines davon antreten darf)?"""
+    return bool(pruefung()["modelle"])
+
+
+def gleiches_modell(a, b):
+    return bool(a and b) and a.removeprefix("omniroute:") == b.removeprefix("omniroute:")
+
+
+def zweitleser_festlegen(buch, modell):
+    """modell="" verwirft das Ergebnis (naechster Lauf vergleicht neu), sonst liest dieses Modell das Buch."""
+    if buch not in INFO:
+        raise ValueError("unbekanntes Buch")
+    if modell and not bekanntes_modell(modell):
+        raise ValueError("Dieses Modell kann nicht 2. Leser sein")
+    alle = einst.setdefault("zweitleser", {})
+    if modell:
+        alt = {k: v for k, v in alle.get(buch, {"kandidaten": [], "basis": ""}).items() if k not in ("offen", "keiner")}
+        alle[buch] = {**alt, "modell": modell, "fest": True}
+    else:
+        alle.pop(buch, None)
+    speichere_einst()
+
+
+def proben_speichern(buch, seiten, entscheider):
+    """Testseiten eines Buchs und wer nach dem Vergleich entscheidet. Ein frueheres Ergebnis verfaellt."""
+    if buch not in INFO or not isinstance(seiten, list) or entscheider not in ("ich", "richter"):
+        raise ValueError("unbekannte Anfrage")
+    if not set(seiten) <= set(seitennamen(buch)):
+        raise ValueError("unbekannte Seite")
+    einst.setdefault("proben", {})[buch] = {"seiten": seiten, "entscheider": entscheider}
+    einst.get("zweitleser", {}).pop(buch, None)
+    speichere_einst()
+
+
+def probenamen(buch, scans):
+    """Die Testseiten: die ausgewaehlten, sonst die korrigierten, sonst die ersten drei des Laufs."""
+    gewaehlt = einst.get("proben", {}).get(buch, {}).get("seiten")
+    namen = gewaehlt or ([f.stem for f in sorted((AUS / buch / "korrekturen").glob("*.txt"))]
+                         or [f"{s.stem}_{k}" for s in scans for k in teile(buch, s.name)])
+    namen = [n for n in namen if (QUELLE / buch / f"{n.rsplit('_', 1)[0]}.jpg").exists()]
+    return namen if gewaehlt else namen[:3]
+
+
+def probe_scans(buch, scans):
+    """Scans, die der 1. Leser vor dem Vergleich braucht, damit die Frage frueh kommt und nicht erst nach dem ganzen Buch."""
+    if wahl("leser2", "auto") != "auto" or buch in einst.get("zweitleser", {}) or len(kandidaten()) < 2:
+        return []
+    staemme = {n.rsplit("_", 1)[0] for n in probenamen(buch, scans)}
+    return [s for s in scans if s.stem in staemme]
+
+
+def zweitleser_offen(buch):
+    return wahl("leser2", "auto") == "auto" and bool(einst.get("zweitleser", {}).get(buch, {}).get("offen"))
+
+
+def zweitleser_pruefen(buch, scans):
+    """Die Teilnehmer lesen die Testseiten. Entscheidet der Mensch, wartet das Buch; sonst gewinnt, wer dem
+    Massstab am naechsten kommt: Korrekturen, sonst die Lesung des Schiedsrichters, sonst die des 1. Lesers.
+    Gibt eine Protokollzeile oder None."""
+    if wahl("leser2", "auto") != "auto":
+        return
+    moeglich, alle, vorgabe = kandidaten(), einst.setdefault("zweitleser", {}), einst.get("proben", {}).get(buch, {})
+    korrigiert = any((AUS / buch / "korrekturen").glob("*.txt"))
+    alt = alle.get(buch)
+    if alt and (alt.get("fest") or alt["kandidaten"] == moeglich
+                and not (alt["basis"] == "1. Leser" and korrigiert and not vorgabe.get("seiten"))):
+        return
+    if not moeglich and kandidaten_gewaehlt():
+        return  # nur bezahlte gewaehlt und "Nur kostenlos": diesmal liest die Gratis-Vorgabe, nichts merken
+    if len(moeglich) < 2:  # nichts zu vergleichen
+        alle[buch] = {"modell": moeglich[0] if moeglich else "", "kandidaten": moeglich, "basis": "1. Leser",
+                      **({} if moeglich else {"keiner": True})}
+        speichere_einst()
+        return
+
+    titel, profil = buch.split("/")[-1], INFO.get(buch, {}).get("profil", "kirchenbuch")
+    selbst = vorgabe.get("entscheider") == "ich"
+    richter = None if selbst else schiri()
+    erster = wahl("leser1", LESER[0])
+
+    def lies(m, name, scan, seite, bild, zweck):
+        melde(schritt=3, text=f"{zweck} ({m})", buch=buch, seite=name, bild=bild)
+        return klartext(frage_eins(m, prompt_fuer(buch, titel, profil, scan, seite), bild, versuche=1))
+
+    seiten, soll, korr = [], {}, 0
+    for name in probenamen(buch, scans):
+        stamm, kurz = name.rsplit("_", 1)
+        scan = QUELLE / buch / f"{stamm}.jpg"
+        treffer = next(((s, b) for k, s, b in haelften(scan, teile(buch, scan.name)) if k == kurz), None)
+        if not treffer:
+            continue
+        seite, bild = treffer
+        seiten.append((name, scan.name, seite, bild))
+        k, roh = korrektur(buch, name), AUS / buch / "roh" / f"{name}.0.json"
+        try:
+            if k.exists():
+                soll[name], korr = k.read_text(encoding="utf-8"), korr + 1
+                continue
+            if richter:
+                soll[name] = lies(richter, name, scan.name, seite, bild, "Schiedsrichter liest die Testseite")
+                continue
+        except (SystemExit, Exception) as e:  # ohne Schiedsrichter zaehlt die 1. Lesung
+            print(f"    Testseite {name}: {e}")
+        try:
+            soll[name] = (klartext(json.loads(roh.read_text(encoding="utf-8"))) if roh.exists()
+                          else lies(erster, name, scan.name, seite, bild, "1. Leser liest die Testseite"))
+        except (SystemExit, Exception) as e:
+            seiten.pop()
+            print(f"    Testseite {name}: {e}")
+    if not seiten:
+        return
+
+    punkte, ergebnisse = {}, []
+    for m in moeglich:
+        texte, start, fehler = {}, time.time(), ""
+        for name, scan, seite, bild in seiten:
+            try:
+                texte[name] = lies(m, name, scan, seite, bild, "Testseite lesen")
+            except (SystemExit, Exception) as e:  # dieser Teilnehmer faellt aus, die anderen zaehlen
+                fehler = str(e)[:200]
+                print(f"    Vergleich {m}: {e}")
+                break
+        if len(texte) == len(seiten):
+            punkte[m] = sum(aehnlich(t, soll[n]) for n, t in texte.items()) / len(texte)
+        ergebnisse.append({"modell": m, "punkte": punkte.get(m), "sek": round((time.time() - start) / max(len(texte), 1)),
+                           "texte": texte, "fehler": fehler})
+    basis = "Korrekturen" if korr == len(seiten) else "Schiedsrichter" if richter else "1. Leser"
+    stand = {"kandidaten": moeglich, "basis": basis, "seiten": len(seiten), "soll": soll,
+             "wann": time.strftime("%d.%m.%Y %H:%M"), "ergebnisse": ergebnisse}
+    werte = ", ".join(f"{m} {p:.0%}" for m, p in sorted(punkte.items(), key=lambda x: -x[1]))
+    if not punkte:
+        alle[buch] = {**stand, "modell": "", "kandidaten": []}  # der naechste Lauf versucht es wieder
+        zeile = f"{titel}: kein Teilnehmer konnte lesen, die Cloud liest"
+    elif selbst and len(punkte) > 1:
+        alle[buch] = {**stand, "modell": None, "offen": True}
+        zeile = f"{titel}: Vergleich fertig, deine Wahl fehlt ({werte})"
+    else:
+        # wer selbst der Massstab war, gewinnt nicht gegen andere: er vergliche sich mit sich
+        massstab = richter if basis == "Schiedsrichter" else erster if basis == "1. Leser" else None
+        andere = [m for m in punkte if not gleiches_modell(m, massstab)]
+        bester = max(andere or punkte, key=punkte.get)  # bei Gleichstand der erste der Liste
+        alle[buch] = {**stand, "modell": bester}
+        zeile = f"{titel}: 2. Leser {bester} (Vergleich mit {basis}, {len(seiten)} Seiten: {werte})"
+    speichere_einst()
+    return zeile
+
+
+def modelltest(modell):
+    """Ein Modell liest eine Seite; Zeit, Tokens, Text und Fehler bleiben fuer die Oberflaeche stehen."""
+    buch, name = next(((k.parent.parent.relative_to(AUS).as_posix(), k.stem) for k in sorted(AUS.rglob("korrekturen/*.txt"))
+                       if k.parent.parent.relative_to(AUS).as_posix() in INFO), (None, None))
+    soll = korrektur(buch, name).read_text(encoding="utf-8") if buch else None
+    buch = buch or next((b for b in BUECHER if seitennamen(b)), None)
+    if buch is None:
+        raise ValueError("Zum Testen braucht es mindestens einen Scan")
+    name = name or seitennamen(buch)[0]
+    stamm, kurz = name.rsplit("_", 1)
+    scan = QUELLE / buch / f"{stamm}.jpg"
+    seite, bild = next((s, b) for k, s, b in haelften(scan, teile(buch, scan.name)) if k == kurz)
+    vorher = dict(verbrauch().get(modell, {}))
+    melde(schritt=2, text=f"Test: {modell}", buch=buch, seite=name, bild=bild)
+    start, text, fehler = time.time(), "", ""
+    try:
+        prompt = prompt_fuer(buch, buch.split("/")[-1], INFO[buch].get("profil", "kirchenbuch"), scan.name, seite)
+        text = klartext(frage_eins(modell, prompt, bild, versuche=1))
+    except (SystemExit, Exception) as e:
+        fehler = str(e)[:300]
+    nachher = verbrauch().get(modell, {})
+    einst.setdefault("tests", {})[modell] = {
+        "sek": round(time.time() - start), "token": nachher.get("aus", 0) - vorher.get("aus", 0), "text": text[:4000], "fehler": fehler,
+        "aehnlich": aehnlich(text, soll) if soll and text else None, "seite": f"{buch.split('/')[-1]} / {name}",
+        "wann": time.strftime("%d.%m.%Y %H:%M")}
+    speichere_einst()
+
+
+def prompt_fuer(buch, titel, profil, scan, seite):
+    text = SEITE_DOPPELT if teile(buch, scan) == "lr" else SEITE_EINZELN
+    return PROMPTS[profil].format(buch=titel, seitentext=text.format(seite=seite)) + lexikon()
+
+
+def schiri():
+    """Der Schiedsrichter, oder None. Bei 'Nur kostenlos' nur ein kostenloser."""
+    m = wahl("schiedsrichter", SCHIEDSRICHTER)
+    return m if m and (not nur_gratis or kostenlos(m)) else None
+
+
+def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
+    """bis=n: nur die ersten n Lesungen holen (ein Durchgang), noch nichts abschliessen."""
     buch, titel = pfad.parent.relative_to(QUELLE).as_posix(), pfad.parent.name
     ordner = ordner or AUS / buch
     ordner.mkdir(parents=True, exist_ok=True)
     profil = INFO.get(buch, {}).get("profil", "kirchenbuch")
-    cloud = [GRATIS[0], GRATIS[1]] if nur_gratis else LESER
-    modelle = cloud
-    if profil == "kirchenbuch" and any(teil in buch for teil in GPU_ZWEITLESER) and gpu_da():
-        modelle = [LESER[0], "trocr/19"]
+    modelle, richter = leser(buch, einzeln), schiri()
     uebersprungen = []
     for kurz, seite, bild in haelften(pfad, teile(buch, pfad.name)):
         name = f"{pfad.stem}_{kurz}"
@@ -379,24 +912,19 @@ def verarbeite(pfad, ordner=None, nur=None):
         try:
             print(f"  {buch} {name}")
             info_ = dict(buch=buch, seite=name, bild=bild)
-            prompt = PROMPTS[profil].format(buch=titel, seitentext=(SEITE_DOPPELT if teile(buch, pfad.name) == "lr" else SEITE_EINZELN).format(seite=seite)) + lexikon()
+            prompt = prompt_fuer(buch, titel, profil, pfad.name, seite)
             lesungen = []
-            for i, m in enumerate(modelle):
+            for i, m in enumerate(modelle[:bis]):
                 roh = ordner / "roh" / f"{name}.{i}.json"
                 if not roh.exists():
-                    melde(schritt=2 + i, text=f"{'Erste' if i == 0 else 'Zweite'} Lesung ({'GPU' if m.startswith('trocr/') else m})", **info_)
+                    melde(schritt=2 + i, text=f"{'Erste' if i == 0 else 'Zweite'} Lesung ({m})", **info_)
                     roh.parent.mkdir(exist_ok=True)
                     ohne = [x["modell"] for x in lesungen]
-                    try:
-                        d = frage(m, prompt, bild, ohne=ohne)
-                    except (requests.RequestException, KeyError, ValueError) as e:
-                        if not m.startswith("trocr/"):
-                            raise
-                        print(f"    PC-Helfer ausgefallen ({e}), Cloud liest als Zweiter")
-                        m = cloud[1]
-                        d = frage(m, prompt, bild, ohne=ohne)
+                    d = frage(m, prompt, bild, ohne=ohne, ersatz=ersatz(("leser1", "leser2")[i]))
                     roh.write_text(json.dumps({"modell": m, **d}, ensure_ascii=False, indent=1), encoding="utf-8")
                 lesungen.append(json.loads(roh.read_text(encoding="utf-8")))
+            if bis is not None:
+                continue
             ang = list(dict.fromkeys(a for l in lesungen for a in l.get("angeschnitten") or [] if isinstance(a, str) and a))
             with _sperre:
                 geteilt_falsch = ang and kurz != "e" and nur is None and register.ganz_lesen(AUS, buch, pfad.name)
@@ -407,35 +935,38 @@ def verarbeite(pfad, ordner=None, nur=None):
             gleich = aehnlich(klartext(lesungen[0]), klartext(lesungen[1])) if len(lesungen) > 1 else None
             d = lesungen[0]
             schwelle = SCHWELLE
-            if len(lesungen) > 1 and (lesungen[1]["modell"].startswith("trocr/") or nur_gratis):
-                # TrOCR liest keine Spalten/Zahlen: Wortvergleich, Abweichungen nur markieren statt bezahlt nachfragen
+            zweit = lesungen[1]["modell"] if len(lesungen) > 1 else ""
+            if zweit and (nur_text(zweit) or not richter):
+                # OCR-Modelle lesen Spalten und Zahlen schlecht: Wortvergleich, Abweichungen nur markieren statt bezahlt nachfragen
                 gesamt = fehlt = 0
                 for e in d["eintraege"]:
                     offen, n = unbestaetigt(e.get("text", ""), klartext(lesungen[1]))
                     e["unsicher"] = list(e.get("unsicher") or []) + offen
                     gesamt, fehlt = gesamt + n, fehlt + len(offen)
-                gleich, schwelle = 1 - fehlt / max(gesamt, 1), 0 if nur_gratis else 0.5
-            if gleich is not None and gleich < schwelle:
+                gleich, schwelle = 1 - fehlt / max(gesamt, 1), 0.5 if richter else 0
+            if richter and gleich is not None and gleich < schwelle:
                 melde(schritt=4, text="Schiedsrichter", **info_)
-                d = frage(SCHIEDSRICHTER, prompt + "\n\nZwei Lesungen weichen ab. Entscheide anhand des Bildes; "
+                d = frage(richter, prompt + "\n\nZwei Lesungen weichen ab. Entscheide anhand des Bildes; "
                           "wo du nicht sicher bist, trage das Wort in \"unsicher\" ein.\nLesung A:\n" +
-                          klartext(lesungen[0]) + "\n\nLesung B:\n" + klartext(lesungen[1]), bild)
+                          klartext(lesungen[0]) + "\n\nLesung B:\n" + klartext(lesungen[1]), bild, ersatz=ersatz("schiedsrichter"))
             melde(schritt=5, text="Plausibilitaet pruefen und speichern", **info_)
             warn = pruefe(d["eintraege"], titel)
             if ang:
                 warn.append("Am Bildrand abgeschnitten: " + "; ".join(ang[:6]))
-            if nur_gratis:
-                warn.insert(0, "Gratis-Modus: ohne Schiedsrichter, markierte Woerter selbst pruefen")
+            if zweit and not richter:
+                warn.insert(0, "Ohne Schiedsrichter gelesen: markierte Woerter selbst pruefen")
             d.update(quelle=str(pfad), seite=seite, uebereinstimmung=gleich, warnungen=warn,
                      modelle=[x["modell"] for x in lesungen])
             d.pop("modell", None)
-            (ordner / f"{name}.txt").write_text(klartext(d), encoding="utf-8")
             original = Image.open(io.BytesIO(bild))
-            rest = schriftseiten(f"{buch} / {name}", d, warn)
-            original.save(ordner / f"{name}.pdf", save_all=True, append_images=rest, resolution=150)
-            (ordner / f"{name}.md").write_text(
-                f"# {buch} / {name}\n\n{klartext(d)}\n\n## Pruefhinweise\n" + "\n".join("- " + w for w in warn), encoding="utf-8")
-            ziel.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")  # zuletzt = fertig
+            rest, pdf = schriftseiten(f"{buch} / {name}", d, warn), io.BytesIO()
+            original.save(pdf, "PDF", save_all=True, append_images=rest, resolution=150)
+            with sperre(buch):
+                schreibe(ordner / f"{name}.txt", klartext(d))
+                schreibe(ordner / f"{name}.pdf", pdf.getvalue())
+                schreibe(ordner / f"{name}.md",
+                         f"# {buch} / {name}\n\n{klartext(d)}\n\n## Pruefhinweise\n" + "\n".join("- " + w for w in warn))
+                schreibe(ziel, json.dumps(d, ensure_ascii=False, indent=1))  # zuletzt = fertig
             fehler.unlink(missing_ok=True)
         except SeiteUnlesbar as e:  # nur diese Seite fehlt; sie bleibt sichtbar und wird beim naechsten Lauf wieder versucht
             fehler.parent.mkdir(exist_ok=True)
@@ -445,6 +976,11 @@ def verarbeite(pfad, ordner=None, nur=None):
 
 
 def korrigiere(buch, name):
+    with sperre(buch):
+        _korrigiere(buch, name)
+
+
+def _korrigiere(buch, name):
     """Korrektur in PDF, MD und JSON uebernehmen. Die .txt bleibt Maschinenlesung, sonst misst bewerten sich selbst."""
     k, ziel = korrektur(buch, name), AUS / buch / f"{name}.json"
     if not (k.exists() and ziel.exists()):
@@ -456,10 +992,12 @@ def korrigiere(buch, name):
     bild = next(b for h, _, b in haelften(QUELLE / buch / f"{stamm}.jpg", teile(buch, f"{stamm}.jpg")) if h == kurz)
     blatt = {"ueberschrift": d.get("ueberschrift", ""),
              "eintraege": [{"text": t} for t in re.split(r"\n\s*\n", text) if t.strip()]}
-    Image.open(io.BytesIO(bild)).save(ziel.with_suffix(".pdf"), save_all=True, resolution=150,
+    pdf = io.BytesIO()
+    Image.open(io.BytesIO(bild)).save(pdf, "PDF", save_all=True, resolution=150,
                                       append_images=schriftseiten(f"{buch} / {name} (korrigiert)", blatt, []))
-    ziel.with_suffix(".md").write_text(f"# {buch} / {name} (korrigiert)\n\n{text}", encoding="utf-8")
-    ziel.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    schreibe(ziel.with_suffix(".pdf"), pdf.getvalue())
+    schreibe(ziel.with_suffix(".md"), f"# {buch} / {name} (korrigiert)\n\n{text}")
+    schreibe(ziel, json.dumps(d, ensure_ascii=False, indent=1))
 
 
 def kennzahlen(d):
@@ -512,18 +1050,24 @@ def text_pdf(ziel, zeilen):
         pdf += b"%d 0 obj\n" % i + o + b"\nendobj\n"
     pdf += (b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in stellen) +
             b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, len(pdf)))
-    ziel.write_bytes(bytes(pdf))
+    schreibe(ziel, bytes(pdf))
 
 
 def _csv(pfad, kopf, zeilen):
     zelle = lambda v: "'" + v if str(v).startswith(("=", "+", "-", "@")) else v  # keine Excel-Formeln
-    with open(pfad, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.writer(f, delimiter=";")
-        w.writerow(kopf)
-        w.writerows([zelle(v) for v in z] for z in zeilen)
+    f = io.StringIO(newline="")
+    w = csv.writer(f, delimiter=";")
+    w.writerow(kopf)
+    w.writerows([zelle(v) for v in z] for z in zeilen)
+    schreibe(pfad, f.getvalue().encode("utf-8-sig"))
 
 
 def gesamt(buch, pdf=False):
+    with sperre(buch):
+        return _gesamt(buch, pdf)
+
+
+def _gesamt(buch, pdf):
     """Buchweite Dateien: Text (mit fortlaufender Seitenzahl), JSON-Zeilen fuer die KI, Personenliste fuer Excel,
     mit pdf=True auch eine Text-PDF. Gibt die Personenzeilen fuer die Gesamtdatei der uebergeordneten Ordner zurueck."""
     seiten = [(f.stem, json.loads(f.read_text(encoding="utf-8"))) for f in sorted((AUS / buch).glob("*.json"))]
@@ -535,9 +1079,9 @@ def gesamt(buch, pdf=False):
     nummer = {n: i for i, n in enumerate(seitennamen(buch), 1)}  # stabil, auch wenn Seiten noch fehlen
     text = lambda d: d.get("korrigiert") or klartext(d)
     kopf = "".join(f"\n> Nicht gelesen: {n} ({g})" for n, g in fehler)
-    (ziel / "buch.md").write_text(f"# {buch}\n{kopf}\n" + "".join(
-        f"\n## Seite {nummer.get(n, '?')} ({n})\n\n{text(d)}\n" for n, d in seiten), encoding="utf-8")
-    (ziel / "buch.jsonl").write_text("\n".join(json.dumps({"seite": n, "lfd": nummer.get(n), **d}, ensure_ascii=False) for n, d in seiten), encoding="utf-8")
+    schreibe(ziel / "buch.md", f"# {buch}\n{kopf}\n" + "".join(
+        f"\n## Seite {nummer.get(n, '?')} ({n})\n\n{text(d)}\n" for n, d in seiten))
+    schreibe(ziel / "buch.jsonl", "\n".join(json.dumps({"seite": n, "lfd": nummer.get(n), **d}, ensure_ascii=False) for n, d in seiten))
     zeilen = [(p["name"], p.get("rolle", ""), e.get("art", ""), e.get("datum", ""), e.get("nr", ""), n)
               for n, d in seiten for e in d["eintraege"] for p in e.get("personen") or [] if p.get("name")]
     _csv(ziel / "personen.csv", ["Name", "Rolle", "Art", "Datum", "Nr", "Seite"], zeilen)
@@ -603,6 +1147,34 @@ def bewerten():
 
 
 def selbsttest():
+    # stueckweise Antwort: zusammensetzen und mitzaehlen
+    global zaehle
+    stand, alt = [], zaehle
+    zaehle = lambda n, s: stand.append(n)
+    zeilen = [b'data: {"choices":[{"delta":{"content":"Anna "}}]}', b"", b'data: {"choices":[{"delta":{"content":"Meyer"},"finish_reason":"stop"}]}',
+              b'data: {"choices":[],"usage":{"completion_tokens":2}}', b"data: [DONE]"]
+    a = stueckweise(type("R", (), {"iter_lines": lambda self: iter(zeilen)})())
+    zaehle = alt
+    assert a["choices"][0]["message"]["content"] == "Anna Meyer" and a["usage"]["completion_tokens"] == 2 and stand == [0, 1, 2], (a, stand)
+    # LM Studio: fremdes Modell entladen, eigenes mit genug Kontext laden, ein geladenes in Ruhe lassen
+    echt, gerufen = (requests.get, requests.post), []
+    class A:
+        def __init__(self, d): self.d = d
+        def raise_for_status(self): pass
+        def json(self): return self.d
+    stand = {"models": [{"type": "llm", "key": "alt", "loaded_instances": [{"id": "alt", "config": {"context_length": 4096}}]},
+                        {"type": "llm", "key": "neu", "max_context_length": 8000, "loaded_instances": []}]}
+    requests.get = lambda url, **kw: A(stand)
+    requests.post = lambda url, json, **kw: gerufen.append((url.rsplit("/", 1)[1], json)) or A({})
+    try:
+        lmstudio_laden("neu", "http://x/v1", {})
+        assert gerufen == [("unload", {"instance_id": "alt"}), ("load", {"model": "neu", "context_length": 8000})], gerufen
+        stand["models"][1]["loaded_instances"] = [{"id": "neu", "config": {"context_length": 8000}}]
+        gerufen.clear()
+        lmstudio_laden("neu", "http://x/v1", {})
+        assert not gerufen
+    finally:
+        requests.get, requests.post = echt
     e = [{"nr": "1", "datum_tod": "1818-08-13", "datum_begraebnis": "1818-08-17", "text": "a"},
          {"nr": "3", "datum_tod": "1818-08-13", "datum_begraebnis": "1818-08-01", "geburtsdatum": "1745-04-09",
           "alter": {"jahre": 60}, "text": "[?]"}]
@@ -641,6 +1213,40 @@ def selbsttest():
         nur_gratis = False
     frage_eins, verbrauch = echt, zaehler
     _leer.clear()
+    merke, alt_einst = dict(einst), speichere_einst
+    globals()["speichere_einst"] = lambda: None
+    einst.clear()
+    dienst_speichern("openai", "", "geheim")
+    assert schluessel("openai") == "geheim" and "geheim" not in json.dumps(dienste_liste())
+    dienst_speichern("openai", "", "")  # leer = behalten
+    assert schluessel("openai") == "geheim"
+    dienst_speichern("openai", "http://boese.example/v1", "")
+    assert schluessel("openai") == ""  # nie an eine neue Adresse
+    rollen_speichern({"leser1": {"dienst": "lmstudio", "modell": "ocr", "nurtext": True}, "leser2": {"dienst": "keiner"}})
+    assert leser("x") == ["lmstudio:ocr"] and nur_text("lmstudio:ocr") and kostenlos("lmstudio:ocr") and not kostenlos("openai:x")
+    # "Neu lesen" ohne festgelegten 2. Leser: ein Pruefmodell (lokal zuerst), nie ungefragt die Cloud
+    del einst["rollen"]["leser2"]
+    einst["pruefung"] = {"modelle": ["lmstudio:ocr", "openai:x", "lmstudio:zwei"]}
+    assert leser("x", einzeln=True) == ["lmstudio:ocr", "lmstudio:zwei"] and leser("x")[1] == LESER[1]
+    einst["pruefung"] = {"modelle": ["lmstudio:ocr"]}
+    assert leser("x", einzeln=True) == ["lmstudio:ocr"]
+    del einst["pruefung"]
+    rollen_speichern({"leser1": {"dienst": "lmstudio", "modell": "ocr", "nurtext": True}, "leser2": {"dienst": "keiner"}})
+    neu = dienst_speichern("", "http://pc2:8080/v1", "k", "Zweiter PC", True)
+    assert lokal(neu + ":m") and adresse(neu) == "http://pc2:8080/v1" and schluessel(neu) == "k"
+    rollen_speichern({"leser1": {"dienst": neu, "modell": "m"}})
+    rollen_speichern({"leser1": {"dienst": neu, "modell": "m", "ersatz": [{"dienst": "lmstudio", "modell": "n"}]}})
+    assert ersatz("leser1") == ["lmstudio:n"]
+    echt2, verbraucht = frage_eins, neu + ":m"
+    frage_eins = lambda m, p, b, kontingent=False: None if m == verbraucht else {"eintraege": []}
+    assert frage(verbraucht, "", b"", ersatz=ersatz("leser1"))["modell"] == "lmstudio:n"
+    frage_eins = echt2
+    _leer.clear()
+    dienst_entfernen(neu)
+    assert neu not in alle_dienste() and not einst["rollen"]
+    einst.clear()
+    einst.update(merke)
+    globals()["speichere_einst"] = alt_einst
     import tempfile
     global AUS, BUECHER
     alt = AUS, BUECHER

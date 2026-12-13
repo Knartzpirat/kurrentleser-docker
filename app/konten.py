@@ -5,6 +5,8 @@ from email.message import EmailMessage
 ROLLEN = ("admin", "mitglied")
 MIN_PASSWORT = 12
 SITZUNG_TAGE, EINLADUNG_TAGE = 30, 7
+RESET_STUNDEN, RESET_PAUSE = 24, 300
+_zuletzt_vergessen = {}  # Name -> Zeit, gegen Mail-Fluten
 
 _datei = None
 _daten = {}
@@ -135,21 +137,119 @@ def liste():
                          for n, b in _daten["benutzer"].items()],
             "einladungen": [{"name": e["name"], "rolle": e["rolle"], "email": e["email"],
                              "bis": time.strftime("%d.%m.%Y", time.localtime(e["bis"]))}
-                            for e in _daten["einladungen"].values() if e["bis"] > jetzt],
+                            for e in _daten["einladungen"].values() if e["bis"] > jetzt and not e.get("reset")],
             "smtp": {**{k: smtp.get(k, "") for k in ("host", "port", "benutzer", "absender")},
                      "passwort_gesetzt": bool(smtp.get("passwort"))},
         }
 
 
-def einladen(name, email, rolle, adresse, hochladen=False):
-    """Einmal-Link zum Passwortsetzen; per Mail, wenn ein Postausgang eingetragen ist."""
-    name, email = _pruefe_name(name), str(email).strip()
-    if rolle not in ROLLEN:
-        raise ValueError("unbekannte Rolle")
+def _pruefe_mail(email):
+    email = str(email).strip()
     if email and not re.fullmatch(r"[^@\s<>,;\"]+@[^@\s<>,;\"]+\.[^@\s<>,;\"]+", email):
         raise ValueError("E-Mail-Adresse sieht nicht richtig aus")
+    return email
+
+
+def _merke_adresse(adresse):
+    """Die Adresse fuer Links in Mails kommt nur vom Admin, nie aus einer Anfrage ohne Anmeldung."""
     if not re.fullmatch(r"https?://[A-Za-z0-9.\-_]+(:\d{1,5})?", adresse):
         raise ValueError("unbekannte Adresse der Oberflaeche")
+    _daten["adresse"] = adresse
+
+
+def aendern(alt, von, name, email, rolle):
+    """Admin aendert ein Konto. Gibt den neuen Namen zurueck."""
+    name, email = _pruefe_name(name), _pruefe_mail(email)
+    if rolle not in ROLLEN:
+        raise ValueError("unbekannte Rolle")
+    with _schloss:
+        if alt not in _daten["benutzer"]:
+            raise ValueError("unbekanntes Konto")
+        if _finde(name) not in (None, alt) or any(e["name"].casefold() == name.casefold() != alt.casefold()
+                                                  for e in _daten["einladungen"].values()):
+            raise ValueError("diesen Namen gibt es schon")
+        if alt == von and rolle != _daten["benutzer"][alt]["rolle"]:
+            raise ValueError("die eigene Rolle kann man nicht aendern")  # so bleibt immer ein Admin
+        b = _daten["benutzer"].pop(alt)
+        if email != b["email"]:  # offene Links gingen an die alte Adresse
+            _daten["einladungen"] = {k: v for k, v in _daten["einladungen"].items() if v["name"] != alt}
+        b.update(email=email, rolle=rolle)
+        _daten["benutzer"][name] = b
+        for art in ("sitzungen", "einladungen"):
+            for v in _daten[art].values():
+                if v["name"] == alt:
+                    v["name"] = name
+        _speichere()
+    return name
+
+
+def _reset_link(name):
+    """Neuer Einmal-Link zum Passwortsetzen; ein frueherer wird ungueltig. Nur mit _schloss aufrufen."""
+    token = secrets.token_urlsafe(32)
+    _daten["einladungen"] = {k: v for k, v in _daten["einladungen"].items() if v["name"] != name}
+    _daten["einladungen"][_kurz(token)] = {"name": name, "reset": True, "bis": time.time() + RESET_STUNDEN * 3600}
+    _speichere()
+    return f"{_daten['adresse']}/#einladung={token}"
+
+
+def _reset_mail(smtp, name, email, link):
+    sende_mail(smtp, email, "Neues Passwort fuer Kurrentrixx",
+               f"Hallo {name},\n\nvergib hier ein neues Passwort:\n{link}\n\n"
+               f"Der Link gilt {RESET_STUNDEN} Stunden und nur einmal. Hast du das nicht angefordert, ignoriere die Mail.\n")
+
+
+def zuruecksetzen(name, adresse):
+    """Vom Admin: Link zum Weitergeben, per Mail wenn moeglich. Das alte Passwort gilt, bis der Link benutzt ist."""
+    with _schloss:
+        if name not in _daten["benutzer"]:
+            raise ValueError("unbekanntes Konto")
+        _merke_adresse(adresse)
+        link, email, smtp = _reset_link(name), _daten["benutzer"][name]["email"], dict(_daten["smtp"])
+    ergebnis = {"link": link, "gesendet": False, "fehler": ""}
+    if email and smtp.get("host"):
+        try:
+            _reset_mail(smtp, name, email, link)
+            ergebnis["gesendet"] = True
+        except (OSError, smtplib.SMTPException) as e:
+            ergebnis["fehler"] = f"Mail nicht verschickt: {e}"
+    return ergebnis
+
+
+def vergessen(wer):
+    """Ohne Anmeldung: Name oder Mailadresse. Die Antwort verraet nie, ob es das Konto gibt; gemailt wird im Hintergrund."""
+    wer = str(wer).strip().casefold()
+    with _bremse:
+        time.sleep(1)
+
+    def arbeit():
+        with _schloss:
+            smtp = dict(_daten["smtp"])
+            if not (wer and smtp.get("host") and _daten.get("adresse")):
+                return
+            post = []
+            for name, b in _daten["benutzer"].items():
+                if b["email"] and wer in (name.casefold(), b["email"].casefold()) and time.time() - _zuletzt_vergessen.get(name, 0) > RESET_PAUSE:
+                    _zuletzt_vergessen[name] = time.time()
+                    post.append((name, b["email"]))
+            post = [(name, email, _reset_link(name)) for name, email in post]
+        for name, email, link in post:
+            try:
+                _reset_mail(smtp, name, email, link)
+            except (OSError, smtplib.SMTPException) as e:
+                print(f"Passwort-Mail nicht verschickt: {e}", flush=True)
+
+    faden = threading.Thread(target=arbeit, daemon=True)
+    faden.start()
+    return faden
+
+
+def einladen(name, email, rolle, adresse, hochladen=False):
+    """Einmal-Link zum Passwortsetzen; per Mail, wenn ein Postausgang eingetragen ist."""
+    name, email = _pruefe_name(name), _pruefe_mail(email)
+    if rolle not in ROLLEN:
+        raise ValueError("unbekannte Rolle")
+    with _schloss:
+        _merke_adresse(adresse)
     token = secrets.token_urlsafe(32)
     with _schloss:
         if _finde(name):
@@ -190,8 +290,27 @@ def sende_mail(smtp, an, betreff, text):
         s.send_message(m)
 
 
+def testmail(an):
+    """Probe des gespeicherten Postausgangs; der Grund eines Fehlschlags geht an den Admin zurueck."""
+    an = _pruefe_mail(an)
+    if not an:
+        raise ValueError("wohin soll die Testmail gehen?")
+    with _schloss:
+        smtp = dict(_daten["smtp"])
+    if not smtp.get("host"):
+        raise ValueError("erst den Postausgang speichern")
+    try:
+        sende_mail(smtp, an, "Testmail von Kurrentrixx", "Diese Mail zeigt, dass der Postausgang von Kurrentrixx funktioniert.\n")
+    except smtplib.SMTPAuthenticationError:
+        raise ValueError("der Mailserver lehnt Benutzername oder Passwort ab")
+    except (OSError, smtplib.SMTPException) as e:  # SMTPException ist ein OSError, ssl.SSLError auch
+        raise ValueError(f"nicht gesendet: {e}")
+
+
 def smtp_speichern(q):
     with _schloss:
+        if q.get("adresse"):
+            _merke_adresse(str(q["adresse"]))
         host = str(q.get("host", "")).strip()
         if not host:
             _daten["smtp"] = {}
@@ -221,7 +340,17 @@ def einladung(token):
 def annehmen(token, passwort):
     with _schloss:
         e = einladung(token)
-        _neues_konto(e["name"], passwort, e["rolle"], e["email"], e.get("hochladen", False))
+        if e.get("reset"):
+            b = _daten["benutzer"].get(e["name"])
+            if not b:
+                raise ValueError("dieses Konto gibt es nicht mehr")
+            if len(str(passwort)) < MIN_PASSWORT:
+                raise ValueError(f"Passwort: mindestens {MIN_PASSWORT} Zeichen")
+            b["salz"] = secrets.token_hex(16)
+            b["hash"] = _hash(str(passwort), b["salz"])
+            _daten["sitzungen"] = {k: v for k, v in _daten["sitzungen"].items() if v["name"] != e["name"]}
+        else:
+            _neues_konto(e["name"], passwort, e["rolle"], e["email"], e.get("hochladen", False))
         del _daten["einladungen"][_kurz(str(token))]
         return _sitzung(e["name"])
 

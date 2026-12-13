@@ -1,10 +1,13 @@
 """Oberflaeche im Browser. Im Container: python gui.py, erreichbar auf Port 8377 (Anmeldung mit eigenen Konten)."""
-import difflib, hmac, io, json, os, queue, re, secrets, shutil, sys, threading, time, zipfile
+import difflib, io, json, os, re, shutil, sys, threading, time, traceback
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
+
+from PIL import Image
 
 import ablage
 import hochladen
@@ -17,11 +20,11 @@ BIND = os.environ.get("KL_BIND", "127.0.0.1")
 PARALLEL = max(1, int(os.environ.get("KL_PARALLEL") or 3))
 # Laeufe, Schluessel, Kosten und Konten verwaltet nur der Admin
 MITGLIED_DARF = {"/korrektur", "/tags", "/passwort", "/abmelden"}
-NUR_ADMIN_LESEN = {"/helfer.zip", "/mitglieder"}
+NUR_ADMIN_LESEN = {"/ki", "/vergleich", "/seitenwahl", "/mitglieder", "/dienste", "/modelle"}
 DOWNLOADS = {"pdf": ("buch.pdf", "application/pdf"), "text": ("buch.md", "text/markdown; charset=utf-8"),
              "personen": ("personen.csv", "text/csv; charset=utf-8")}
 
-status = {"laeuft": False, "schritt": 0, "text": "Bereit", "buch": "", "seite": "", "fertig": 0, "gesamt": 0, "log": []}
+status = {"laeuft": False, "schritt": 0, "text": "Bereit", "buch": "", "seite": "", "durchgang": "", "fertig": 0, "gesamt": 0, "log": []}
 vorschau = b""
 stopp = threading.Event()
 schloss = threading.Lock()
@@ -31,66 +34,12 @@ class Abbruch(Exception):
     pass
 
 
-# PC-Helfer: der PC holt sich Auftraege ab. So braucht der Server weder seine Adresse noch eine Firewall-Freigabe.
-warteschlange, offen = queue.Queue(), {}
-helfer_zuletzt = 0.0
-HELFER_FRIST = 30  # ohne Lebenszeichen gilt der PC als aus
-
-
-def helfer_da():
-    return time.time() - helfer_zuletzt < HELFER_FRIST
-
-
-def helfer_lies(bild, welches):
-    auftrag = {"bild": bild, "welches": welches, "fertig": threading.Event(), "ergebnis": {}}
-    nr = secrets.token_hex(8)
-    offen[nr] = auftrag
-    warteschlange.put(nr)
-    try:
-        ende = time.time() + 900
-        while not auftrag["fertig"].wait(2):
-            if not helfer_da() or time.time() > ende:
-                raise ValueError("PC-Helfer antwortet nicht mehr")
-        e = auftrag["ergebnis"]
-        if "fehler" in e:
-            raise ValueError("PC-Helfer: " + str(e["fehler"])[:200])
-        return [str(z) for z in e["zeilen"]], int(e.get("vram", 0))
-    finally:
-        offen.pop(nr, None)
-
-
-def helfer_token():
-    f = kb.DATEN / "helfer_token"
-    if not f.exists():
-        f.write_text(secrets.token_urlsafe(24), encoding="ascii")
-        f.chmod(0o600)
-    return f.read_text(encoding="ascii").strip()
-
-
-def helfer_paket(adresse):
-    """ZIP fuer den PC: Programm, Installer und die fertige Verbindung zu diesem Server."""
-    if not re.fullmatch(r"https?://[A-Za-z0-9.\-_]+(:\d{1,5})?", adresse):
-        raise ValueError("Adresse bitte als http://name:8377 angeben")
-    ordner = kb.HIER / "helfer" if (kb.HIER / "helfer").is_dir() else kb.HIER.parent / "pc-helfer"
-    puffer = io.BytesIO()
-    with zipfile.ZipFile(puffer, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(ordner.iterdir()):
-            if f.suffix not in (".py", ".txt", ".bat", ".ps1") or not f.is_file():
-                continue
-            inhalt = f.read_bytes()
-            if f.suffix in (".bat", ".ps1"):
-                inhalt = inhalt.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-            z.writestr(f.name, inhalt)
-        z.writestr("verbindung.json", json.dumps({"server": adresse, "token": helfer_token()}))
-    return puffer.getvalue()
-
-
 def melde(schritt, text, buch, seite, bild):
     global vorschau
     if stopp.is_set():
         raise Abbruch
     vorschau = bild
-    status.update(schritt=schritt, text=text, buch=buch, seite=seite)
+    status.update(schritt=schritt, text=text, buch=buch, seite=seite, token=None)
 
 
 def log(text):
@@ -98,7 +47,17 @@ def log(text):
 
 
 kb.melde = melde
-kb.gpu_da, kb.gpu_lies = helfer_da, helfer_lies
+
+
+def warte(sekunden):
+    if not status["laeuft"]:
+        time.sleep(sekunden)
+    elif stopp.wait(sekunden):
+        raise Abbruch
+
+
+kb.warte = warte
+kb.zaehle = lambda n, sek: status.update(token=n, tempo=round(n / sek, 1) if sek > 1 else 0)
 
 
 def buecher():
@@ -116,12 +75,37 @@ def uebersicht():
                "fehler": len(kb.fehlerliste(buch))}
 
 
+def ergebnis_kurz(buch):
+    e = {k: v for k, v in kb.einst.get("zweitleser", {}).get(buch, {}).items() if k not in ("soll", "kandidaten")}
+    if "ergebnisse" in e:
+        e["ergebnisse"] = [{k: v for k, v in x.items() if k != "texte"} for x in e["ergebnisse"]]
+    return {"buch": buch, **e}
+
+
+def ki_stand():
+    """Alles fuer den KI-Bereich: Dienste mit Modellen (und warum nicht), Pruefung des 2. Lesers, Testergebnisse, Messwerte."""
+    namen = {d: n for d, (n, _) in kb.alle_dienste().items()}
+
+    def frage(d):
+        try:
+            return {"id": d, "name": namen[d], "url": kb.adresse(d), "lokal": kb.lokal(d + ":"), "fehler": "", "modelle": kb.modell_info(d)}
+        except ValueError as e:
+            return {"id": d, "name": namen[d], "url": kb.adresse(d), "lokal": kb.lokal(d + ":"), "fehler": str(e), "modelle": []}
+
+    with ThreadPoolExecutor(8) as pool:  # ein stummer Dienst haelt die anderen nicht auf
+        dienste = list(pool.map(frage, kb.eingerichtet()))
+    tempo = {m: round(z["sek"] / z["n"]) for m, z in kb.verbrauch().items() if z.get("n") and z.get("sek")}
+    return {"dienste": dienste, "favoriten": kb.einst.get("favoriten", []), "rollen": kb.einst.get("rollen", {}), "pruefung": kb.pruefung(), "leser1": kb.wahl("leser1", kb.LESER[0]), "schieds": kb.wahl("schiedsrichter", kb.SCHIEDSRICHTER), "teilnehmer": eigene if (eigene := kb.pruefung()["modelle"]) is not None else kb.moegliche_leser(bekannt={d["id"]: d["modelle"] for d in dienste}),
+            "buecher": [ergebnis_kurz(b) for b in buecher()],
+            "tests": kb.einst.get("tests", {}), "messung": kb.messwerte(), "tempo": tempo}
+
+
 def starte(arbeit):
     """Nur ein Auftrag gleichzeitig."""
     with schloss:
         if status["laeuft"]:
             return False
-        status.update(laeuft=True, fertig=0, gesamt=0, schritt=0, text="Startet", log=[])
+        status.update(laeuft=True, fertig=0, gesamt=0, schritt=0, text="Startet", durchgang="", log=[])
     stopp.clear()
     kb._leer.clear()
 
@@ -146,11 +130,20 @@ def reihe():
     return [b for b in gespeichert if b in buecher()]
 
 
-def reihe_setzen(namen):
-    if not isinstance(namen, list):
+_reihe_sperre = threading.Lock()
+
+
+def reihe_setzen(namen, vorher=None):
+    """vorher = die Liste, die der Absender vor sich hatte: was andere inzwischen dazu- oder weggenommen haben, bleibt so."""
+    if not isinstance(namen, list) or not isinstance(vorher, (list, type(None))):
         raise ValueError("unbekannte Anfrage")
-    kb.einst["reihe"] = [b for b in dict.fromkeys(str(n) for n in namen) if b in buecher()]
-    kb.speichere_einst()
+    namen = [str(n) for n in namen]
+    with _reihe_sperre:
+        if vorher is not None:
+            jetzt, alt = reihe(), {str(n) for n in vorher}
+            namen = [n for n in namen if n in jetzt or n not in alt] + [n for n in jetzt if n not in alt]
+        kb.einst["reihe"] = [b for b in dict.fromkeys(namen) if b in buecher()]
+        kb.speichere_einst()
 
 
 def offene(buch):
@@ -159,33 +152,88 @@ def offene(buch):
 
 
 def lauf(auswahl):
-    """auswahl: feste Liste oder Funktion. Eine Funktion wird vor jeder Seite neu gefragt, so wirkt ein Umsortieren sofort."""
+    """Buchweise in Durchgaengen: vorbereiten, alle Seiten 1. Lesung, alle Seiten 2. Lesung, dann abschliessen.
+    So bleibt ein lokales Modell geladen, bis das ganze Buch damit gelesen ist.
+    auswahl: feste Liste oder Funktion; Umsortieren wirkt ab dem naechsten Buch."""
     liste = auswahl if callable(auswahl) else lambda: auswahl
-    versucht, laufend, beruehrt = set(), {}, set()
-    pool = ThreadPoolExecutor(PARALLEL)
+    versucht, wartet = set(), {}
     try:
-        status.update(schritt=1, text="Scan vorbereiten")
         while True:
-            rest = [(buch, b) for buch in liste() for b in offene(buch) if b not in versucht]
-            status["gesamt"] = status["fertig"] + len(laufend) + len(rest)
-            for buch, b in rest[:PARALLEL - len(laufend)]:
-                versucht.add(b)
-                beruehrt.add(buch)
-                laufend[pool.submit(kb.verarbeite, b)] = b
-            if not laufend:
+            for b in [b for b in wartet if not kb.zweitleser_offen(b)]:  # inzwischen gewaehlt
+                versucht.difference_update(wartet.pop(b))
+            buch = next((b for b in liste() if any(s not in versucht for s in offene(b))), None)
+            if buch is None:
                 break
+            scans = [s for s in offene(buch) if s not in versucht]
+            versucht.update(scans)
+            if lies_buch(buch, scans):
+                wartet[buch] = scans
+    finally:
+        kb.gesamt_alle(pdf_fuer=sorted({s.parent.relative_to(kb.QUELLE).as_posix() for s in versucht} | set(liste())))
+
+
+def durchgang(name, scans, parallel, arbeit, danach=lambda scan, ergebnis: None):
+    """Alle Scans eines Buchs einmal; eine Seite darf den Lauf nicht anhalten."""
+    status.update(durchgang=name, gesamt=len(scans), fertig=0)
+    pool, rest, laufend = ThreadPoolExecutor(parallel), list(scans), {}
+    try:
+        while rest or laufend:
+            while rest and len(laufend) < parallel:
+                s = rest.pop(0)
+                laufend[pool.submit(arbeit, s)] = s
             for auftrag in wait(laufend, return_when=FIRST_COMPLETED).done:
-                b = laufend.pop(auftrag)
-                ausgelassen = auftrag.result()  # eine Seite darf den Lauf nicht anhalten
-                for n, grund in ausgelassen:
-                    log(f"{b.parent.name}: {n} uebersprungen ({grund})")
-                if not ausgelassen:
-                    log(f"{b.parent.name}: {b.stem} fertig")
-                kb.gesamt(b.parent.relative_to(kb.QUELLE).as_posix())  # Gesamtdateien laufen mit
+                s = laufend.pop(auftrag)
+                danach(s, auftrag.result())
                 status["fertig"] += 1
     finally:
         pool.shutdown(wait=True, cancel_futures=True)  # angefangene Aufrufe zu Ende bringen, keine neuen
-        kb.gesamt_alle(pdf_fuer=sorted(beruehrt | set(liste())))
+
+
+def lies_buch(buch, scans):
+    richter = kb.schiri()
+    weg = set()  # in einem Durchgang nicht lesbar: in den folgenden auslassen
+
+    def merke(s, ausgelassen):
+        for n, grund in ausgelassen:
+            weg.add(s)
+            log(f"{s.parent.name}: {n} uebersprungen ({grund})")
+
+    def schluss(s, ausgelassen):
+        merke(s, ausgelassen)
+        if not ausgelassen:
+            log(f"{s.parent.name}: {s.stem} fertig")
+        kb.gesamt(buch)  # Gesamtdateien laufen mit
+
+    status.update(schritt=1, text="Scan vorbereiten", buch=buch, seite="")
+
+    def vorbereiten(s):
+        if stopp.is_set():
+            raise Abbruch
+        try:  # kaputte Dateien zeigen sich, bevor ein Modell geladen wird
+            list(kb.haelften(s, kb.teile(buch, s.name)))
+            return []
+        except OSError as e:
+            return [(s.name, str(e))]
+
+    durchgang("Vorbereiten", scans, PARALLEL, vorbereiten, merke)
+    def lesung(i, m, welche=None):  # ein lokales Modell bekommt eine Seite nach der anderen
+        durchgang(f"{i}. Lesung", [s for s in welche or scans if s not in weg], 1 if kb.lokal(m) else PARALLEL,
+                  lambda s: kb.verarbeite(s, bis=i), merke)
+
+    proben = kb.probe_scans(buch, [s for s in scans if s not in weg])
+    if proben:
+        lesung(1, kb.leser(buch)[0], proben)
+    status.update(durchgang="2. Leser vergleichen")
+    zeile = kb.zweitleser_pruefen(buch, [s for s in scans if s not in weg])
+    if zeile:
+        log(zeile)
+    lesung(1, kb.leser(buch)[0])
+    if kb.zweitleser_offen(buch):  # ohne die Wahl gibt es keine 2. Lesung; die 1. ist schon gespeichert
+        log(f"{buch.split('/')[-1]}: wartet auf deine Wahl des 2. Lesers")
+        return True
+    for i, m in enumerate(kb.leser(buch)[1:], 2):
+        lesung(i, m)
+    durchgang("Abschluss", [s for s in scans if s not in weg], 1 if kb.lokal(richter) else PARALLEL, kb.verarbeite, schluss)
 
 
 def neu_scannen(buch, name):
@@ -194,7 +242,7 @@ def neu_scannen(buch, name):
     stamm, kurz = name.rsplit("_", 1)
     status["gesamt"] = 1
     status.update(schritt=1, text="Scan vorbereiten", buch=buch, seite=name)
-    for n, grund in kb.verarbeite(kb.QUELLE / buch / f"{stamm}.jpg", ordner=neu, nur=kurz):
+    for n, grund in kb.verarbeite(kb.QUELLE / buch / f"{stamm}.jpg", ordner=neu, nur=kurz, einzeln=True):
         raise RuntimeError(f"{n} nicht lesbar: {grund}")
     status["fertig"] = 1
 
@@ -203,11 +251,15 @@ def dateien(ordner, name):
     return [*ordner.glob(f"{name}.*"), *ordner.glob(f"roh/{name}.*")]
 
 
+def stempel():
+    return datetime.now().strftime("%Y%m%d-%H%M%S-%f")  # zwei in derselben Sekunde ueberschreiben sich nicht
+
+
 def ablegen(buch, name, ordner, grund):
     """Nichts loeschen: alte Fassungen wandern nach versionen/<seite>/<zeit>-<grund>/."""
     alte = dateien(ordner, name)
     if alte:
-        ziel = kb.AUS / buch / "versionen" / name / f"{time.strftime('%Y%m%d-%H%M%S')}-{grund}"
+        ziel = kb.AUS / buch / "versionen" / name / f"{stempel()}-{grund}"
         for f in alte:
             z = ziel / f.relative_to(ordner)
             z.parent.mkdir(parents=True, exist_ok=True)
@@ -215,6 +267,11 @@ def ablegen(buch, name, ordner, grund):
 
 
 def entscheide(buch, name, nehmen):
+    with kb.sperre(buch):
+        _entscheide(buch, name, nehmen)
+
+
+def _entscheide(buch, name, nehmen):
     ordner, neu = kb.AUS / buch, kb.AUS / buch / "neu"
     if not (neu / f"{name}.json").exists():
         return
@@ -229,20 +286,34 @@ def entscheide(buch, name, nehmen):
     kb.gesamt(buch)
 
 
-def speichere_korrektur(buch, name, text, wer):
+class Konflikt(Exception):
+    """Jemand anderes hat die Seite gespeichert, seit der Editor geoeffnet wurde."""
+
+
+def speichere_korrektur(buch, name, text, wer, basis=None):
+    """basis = wie viele Fassungen es beim Oeffnen gab; None speichert ohne Pruefung."""
+    with kb.sperre(buch):
+        _speichere_korrektur(buch, name, text, wer, basis)
+
+
+def _speichere_korrektur(buch, name, text, wer, basis):
     text = text.replace("\r\n", "\n").strip()
     if not text or not (kb.AUS / buch / f"{name}.json").exists():
         raise ValueError("leerer Text oder Seite noch nicht verarbeitet")
     ziel = kb.korrektur(buch, name)
+    verlauf = korrektur_verlauf(buch, name)
+    if basis is not None and verlauf and basis != len(verlauf) and verlauf[-1]["text"] != text:
+        letzte = verlauf[-1]
+        raise Konflikt({"fehler": f"{letzte['wer']} hat diese Seite inzwischen gespeichert", "wer": letzte["wer"],
+                        "wann": letzte["wann"], "text": letzte["text"], "fassung": len(verlauf)})
     if ziel.exists():  # fruehere Korrektur aufheben
-        alt = kb.AUS / buch / "versionen" / name / f"{time.strftime('%Y%m%d-%H%M%S')}-korrektur.txt"
+        alt = kb.AUS / buch / "versionen" / name / f"{stempel()}-korrektur.txt"
         alt.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ziel, alt)
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    verlauf = korrektur_verlauf(buch, name)
     verlauf.append({"wer": wer, "wann": time.strftime("%d.%m.%Y %H:%M"), "text": text})
-    ziel.write_text(text, encoding="utf-8")
-    ziel.with_suffix(".json").write_text(json.dumps(verlauf, ensure_ascii=False), encoding="utf-8")
+    kb.schreibe(ziel.with_suffix(".json"), json.dumps(verlauf, ensure_ascii=False))
+    kb.schreibe(ziel, text)
     kb.korrigiere(buch, name)
     kb.gesamt(buch)
 
@@ -272,20 +343,38 @@ def autoren(maschine, verlauf):
     return von
 
 
+def lesungen(buch, name):
+    """Was jeder Leser fuer sich zurueckgegeben hat."""
+    for f in sorted((kb.AUS / buch / "roh").glob(f"{name}.*.json")):
+        d = json.loads(f.read_text(encoding="utf-8"))
+        yield {"modell": d.get("modell", "?"), "text": kb.klartext(d)}
+
+
+def lesungen(buch, name):
+    """Was jeder Leser fuer sich zurueckgegeben hat."""
+    return [{"modell": d.get("modell", "?"), "text": kb.klartext(d)}
+            for d in map(lies, sorted((kb.AUS / buch / "roh").glob(f"{name}.*.json"))) if d and "eintraege" in d]
+
+
 def seite(buch, name):
+    with kb.sperre(buch):
+        return _seite(buch, name)
+
+
+def _seite(buch, name):
     alt, neu = lies(kb.AUS / buch / f"{name}.json"), lies(kb.AUS / buch / "neu" / f"{name}.json")
     teil = lambda d: d and {"text": kb.klartext(d), "kennzahlen": kb.kennzahlen(d), "warnungen": d["warnungen"],
                             "modelle": d.get("modelle", []),
                             "unsicher": [u for e in d["eintraege"] for u in e.get("unsicher") or [] if isinstance(u, str)]}
     diff = list(difflib.ndiff(kb.klartext(alt).split(), kb.klartext(neu).split())) if alt and neu else []
     verlauf = korrektur_verlauf(buch, name) if alt and alt.get("korrigiert") else []
-    return {"autoren": autoren(kb.klartext(alt), verlauf) if verlauf else [],
+    return {"fassung": len(korrektur_verlauf(buch, name)), "autoren": autoren(kb.klartext(alt), verlauf) if verlauf else [],
             "stand": [{"wer": s["wer"], "wann": s["wann"]} for s in verlauf[-1:]],
-            "korrektur": alt and alt.get("korrigiert"), "alt": teil(alt), "neu": teil(neu), "diff": [t for t in diff if t[0] != "?"]}
+            "lesungen": lesungen(buch, name), "korrektur": alt and alt.get("korrigiert"), "alt": teil(alt), "neu": teil(neu), "diff": [t for t in diff if t[0] != "?"]}
 
 
 def plan():
-    return {"an": False, "zeit": "09:15", "gratis": True, **kb.einst.get("taeglich", {}), "buecher": reihe()}
+    return {"an": False, "zeit": "09:15", "gratis": False, **kb.einst.get("taeglich", {}), "buecher": reihe()}
 
 
 def plan_speichern(q):
@@ -377,7 +466,11 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/annehmen":
             sid = konten.annehmen(q.get("token", ""), q.get("passwort", ""))
         elif self.path == "/einladung":
-            return self.antwort({"name": konten.einladung(q.get("token", ""))["name"]})
+            e = konten.einladung(q.get("token", ""))
+            return self.antwort({"name": e["name"], "reset": bool(e.get("reset"))})
+        elif self.path == "/vergessen":
+            konten.vergessen(q.get("wer", ""))
+            return self.antwort({"ok": True})
         else:
             return self.antwort({}, code=401)
         self.antwort({"ok": True}, kopf=self.cookie(sid))
@@ -398,39 +491,6 @@ class Handler(BaseHTTPRequestHandler):
         if a is None:
             return self.antwort(b"", "text/plain", code=202)
         self.antwort(a)
-
-    def helfer(self):
-        """Anfragen des PC-Helfers, angemeldet mit seinem eigenen Token statt mit dem Passwort."""
-        global helfer_zuletzt
-        if not hmac.compare_digest(self.headers.get("X-Token", "").encode(), helfer_token().encode()):
-            time.sleep(1)
-            return self.antwort({}, code=403)
-        helfer_zuletzt = time.time()
-        u = urlparse(self.path)
-        if self.command == "GET" and u.path == "/helfer/ping":
-            return self.antwort({})
-        if self.command == "GET" and u.path == "/helfer/auftrag":
-            try:
-                nr = warteschlange.get(timeout=20)
-                while nr not in offen:  # inzwischen aufgegeben
-                    nr = warteschlange.get_nowait()
-            except queue.Empty:
-                return self.antwort(b"", "image/jpeg", code=204)
-            a = offen.get(nr)
-            if not a:
-                return self.antwort(b"", "image/jpeg", code=204)
-            return self.antwort(a["bild"], "image/jpeg", kopf={"X-Auftrag": nr, "X-Welches": a["welches"]})
-        if self.command == "POST" and u.path == "/helfer/ergebnis":
-            laenge = int(self.headers.get("Content-Length", 0))
-            a = offen.get(parse_qs(u.query).get("nr", [""])[0])
-            if not 0 < laenge <= 2_000_000:
-                return self.antwort({}, code=400)
-            e = json.loads(self.rfile.read(laenge))
-            if a and isinstance(e, dict) and ("fehler" in e or isinstance(e.get("zeilen"), list)):
-                a["ergebnis"] = e
-                a["fertig"].set()
-            return self.antwort({})
-        return self.antwort({}, code=404)
 
     def hochladen(self, ich):
         """Ein Teilstueck einer Datei; beim letzten wird sie einsortiert bzw. entpackt."""
@@ -456,8 +516,6 @@ class Handler(BaseHTTPRequestHandler):
         return buch, name
 
     def do_GET(self):
-        if self.path.startswith("/helfer/"):
-            return self.helfer()
         if self.path == "/mcp":  # kein dauerhafter Datenstrom
             return self.antwort({}, code=405)
         u = urlparse(self.path)
@@ -465,8 +523,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/":  # ohne Daten; die Seite zeigt Anmeldung oder Oberflaeche
             return self.antwort((kb.HIER / "gui.html").read_bytes(), "text/html; charset=utf-8",
                                 kopf={"X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"})
-        if u.path == "/logo.png":
-            return self.antwort((kb.HIER / "logo.png").read_bytes(), "image/png")
+        if u.path in ("/logo.png", "/favicon.png"):
+            return self.antwort((kb.HIER / u.path[1:]).read_bytes(), "image/png")
         ich = konten.wer(self.sitzung())
         if u.path == "/ich":
             return self.antwort(ich or {"einrichtung": bool(konten.einrichtungscode)}, code=200 if ich else 401)
@@ -477,8 +535,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/mitglieder":
                 self.antwort(konten.liste())
+            elif u.path == "/dienste":
+                self.antwort({"dienste": kb.dienste_liste(), "rollen": kb.einst.get("rollen", {})})
+            elif u.path == "/modelle":
+                self.antwort(kb.modelle_von(q.get("dienst", "")))
             elif u.path == "/status":
-                self.antwort({**status, "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT, "helfer": helfer_da()})
+                self.antwort({**status, "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT,
+                              "wartet": [b for b in list(kb.einst.get("zweitleser", {})) if kb.zweitleser_offen(b)]})
             elif u.path == "/plan":
                 self.antwort({**plan(), "fest": kb.FEST, "mcp": mcp.aktiv()})
             elif u.path == "/buecher":
@@ -490,10 +553,14 @@ class Handler(BaseHTTPRequestHandler):
                 if q.get("buch") not in buecher() or q.get("art") not in DOWNLOADS:
                     raise ValueError("unbekannte Datei")
                 name, typ = DOWNLOADS[q["art"]]
-                self.antwort((kb.AUS / q["buch"] / "_gesamt" / name).read_bytes(), typ,
-                             datei=f"{Path(q['buch']).name} - {name}")
-            elif u.path == "/helfer.zip":
-                self.antwort(helfer_paket(q.get("adresse", "").rstrip("/")), "application/zip", datei="kurrentrixx-helfer.zip")
+                ordner = kb.AUS / q["buch"] / "_gesamt"
+                with kb.sperre(q["buch"]):
+                    pdf, text = ordner / "buch.pdf", ordner / "buch.md"
+                    # nach Korrekturen ist die PDF alt: erst beim Herunterladen neu setzen
+                    if name == "buch.pdf" and text.exists() and (not pdf.exists() or pdf.stat().st_mtime_ns < text.stat().st_mtime_ns):
+                        kb.gesamt(q["buch"], pdf=True)
+                    inhalt = (ordner / name).read_bytes()
+                self.antwort(inhalt, typ, datei=f"{Path(q['buch']).name} - {name}")
             elif u.path == "/vorschau":
                 self.antwort(vorschau, "image/jpeg")
             elif u.path == "/seiten":
@@ -514,6 +581,28 @@ class Handler(BaseHTTPRequestHandler):
                 self.antwort(ablage.tags(self.ziel(q)[0]).get(q["seite"], []))
             elif u.path == "/mini":
                 self.antwort(ablage.mini(*self.ziel(q)), "image/jpeg", kopf={"Cache-Control": "private, max-age=86400"})
+            elif u.path == "/vergleich":
+                if q.get("buch") not in buecher():
+                    raise ValueError("unbekanntes Buch")
+                self.antwort(kb.einst.get("zweitleser", {}).get(q["buch"], {}))
+            elif u.path == "/seitenwahl":
+                buch = q.get("buch")
+                if buch not in buecher():
+                    raise ValueError("unbekanntes Buch")
+                p = kb.einst.get("proben", {}).get(buch, {})
+                self.antwort({"seiten": kb.seitennamen(buch), "gewaehlt": p.get("seiten", []), "entscheider": p.get("entscheider", ""),
+                              "teilnehmer": kb.kandidaten(), "richter": kb.wahl("schiedsrichter", kb.SCHIEDSRICHTER)})
+            elif u.path == "/probebild":
+                buch, name = self.ziel(q)
+                stamm, kurz = name.rsplit("_", 1)
+                bild = next(b for k, _, b in kb.haelften(kb.QUELLE / buch / f"{stamm}.jpg", kb.teile(buch, f"{stamm}.jpg")) if k == kurz)
+                klein = Image.open(io.BytesIO(bild))
+                klein.thumbnail((520, 520))
+                puffer = io.BytesIO()
+                klein.save(puffer, "JPEG", quality=80)
+                self.antwort(puffer.getvalue(), "image/jpeg")
+            elif u.path == "/ki":
+                self.antwort(ki_stand())
             elif u.path == "/messung":
                 self.antwort(kb.messwerte())
             elif u.path == "/seite":
@@ -530,10 +619,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.antwort({}, code=404)
         except (ValueError, OSError) as e:
             self.antwort({"fehler": str(e)}, code=400)
+        except Exception as e:  # nie die Verbindung wortlos abbrechen
+            traceback.print_exc()
+            self.antwort({"fehler": f"Unerwarteter Fehler: {e}"}, code=500)
 
     def do_POST(self):
-        if self.path.startswith("/helfer/"):
-            return self.helfer()
         if self.path == "/mcp":
             return self.mcp()
         # Der eigene Header zwingt fremde Webseiten in eine Vorabfrage, die hier scheitert.
@@ -556,6 +646,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.antwort({"ok": True}, kopf=self.cookie(sid))
             elif self.path == "/einladen":
                 return self.antwort(konten.einladen(q.get("name", ""), q.get("email", ""), q.get("rolle", ""), str(q.get("adresse", "")), bool(q.get("hochladen"))))
+            elif self.path == "/konto-aendern":
+                konten.aendern(str(q.get("alt", "")), ich["name"], q.get("name", ""), q.get("email", ""), q.get("rolle", ""))
+            elif self.path == "/zuruecksetzen":
+                return self.antwort(konten.zuruecksetzen(str(q.get("name", "")), str(q.get("adresse", ""))))
             elif self.path == "/rechte":
                 konten.recht_hochladen(str(q.get("name", "")), q.get("hochladen"))
             elif self.path == "/entfernen":
@@ -566,6 +660,35 @@ class Handler(BaseHTTPRequestHandler):
                 mcp.schluessel_weg()
             elif self.path == "/postausgang":
                 konten.smtp_speichern(q)
+            elif self.path == "/testmail":
+                konten.testmail(q.get("an", ""))
+            elif self.path in ("/dienst", "/dienst-weg", "/rollen"):
+                if status["laeuft"]:
+                    raise ValueError("erst den laufenden Auftrag abwarten")
+                if self.path == "/dienst":
+                    return self.antwort({"ok": True, "id": kb.dienst_speichern(str(q.get("dienst", "")), str(q.get("url", "")),
+                                        str(q.get("key", "")), str(q.get("name", "")), bool(q.get("lokal")))})
+                elif self.path == "/dienst-weg":
+                    kb.dienst_entfernen(str(q.get("dienst", "")))
+                else:
+                    kb.rollen_speichern(q)
+            elif self.path == "/favorit":
+                return self.antwort({"favoriten": kb.favorit_setzen(str(q.get("modell", "")), bool(q.get("an")))})
+            elif self.path == "/zweitleser":  # auch waehrend eines Laufs: ein wartendes Buch kommt dann noch dran
+                kb.zweitleser_festlegen(str(q.get("buch", "")), str(q.get("modell", "")))
+            elif self.path == "/proben":
+                kb.proben_speichern(str(q.get("buch", "")), q.get("seiten"), q.get("entscheider"))
+            elif self.path in ("/pruefung", "/modelltest"):
+                if status["laeuft"]:
+                    raise ValueError("erst den laufenden Auftrag abwarten")
+                if self.path == "/pruefung":
+                    kb.pruefung_speichern(q)
+                else:
+                    modell = str(q.get("modell", ""))
+                    if not kb.bekanntes_modell(modell):
+                        raise ValueError("unbekanntes Modell")
+                    kb.nur_gratis = False
+                    starte(lambda: kb.modelltest(modell))
             elif self.path == "/stopp":
                 stopp.set()
             elif self.path == "/start":
@@ -576,16 +699,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("kein Buch ausgewaehlt")
                 if status["laeuft"]:
                     raise ValueError("es laeuft schon ein Auftrag")
-                kb.nur_gratis = bool(q.get("gratis"))
-                starte(lambda: lauf(auswahl))
+                gratis = bool(q.get("gratis"))
+                starte(lambda: (setattr(kb, "nur_gratis", gratis), lauf(auswahl)))
             elif self.path == "/reihe":  # auch waehrend eines Laufs
-                reihe_setzen(q["buecher"])
+                reihe_setzen(q["buecher"], q.get("vorher"))
             elif self.path == "/neu":
                 buch, name = self.ziel(q)
                 if status["laeuft"]:
                     raise ValueError("es laeuft schon ein Auftrag")
-                kb.nur_gratis = bool(q.get("gratis"))
-                starte(lambda: neu_scannen(buch, name))
+                gratis = bool(q.get("gratis"))
+                starte(lambda: (setattr(kb, "nur_gratis", gratis), neu_scannen(buch, name)))
             elif self.path == "/gesamt":
                 if status["laeuft"]:
                     raise ValueError("erst den laufenden Auftrag abwarten")
@@ -599,13 +722,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("erst den laufenden Auftrag abwarten")
                 entscheide(*self.ziel(q), bool(q.get("nehmen")))
             elif self.path == "/tags":
-                return self.antwort({"tags": ablage.tags_setzen(*self.ziel(q), q["tags"])})
+                ziel = self.ziel(q)
+                if "tags" in q:
+                    return self.antwort({"tags": ablage.tags_setzen(*ziel, q["tags"])})
+                return self.antwort({"tags": ablage.tags_aendern(*ziel, q.get("dazu", []), q.get("weg", []))})
             elif self.path == "/tagvorschlag":
                 buch, name = self.ziel(q)
                 vorhandene = sorted({t for b in buecher() for l in ablage.tags(b).values() for t in l})
                 return self.antwort({"tags": ablage.vorschlag(buch, name, vorhandene, q.get("gratis") is not False)})
             elif self.path == "/korrektur":
-                speichere_korrektur(*self.ziel(q), q["text"], ich["name"])
+                basis = q.get("basis")
+                speichere_korrektur(*self.ziel(q), q["text"], ich["name"], None if basis is None else int(basis))
             elif self.path == "/quelle":
                 if status["laeuft"]:
                     raise ValueError("erst den laufenden Auftrag abwarten")
@@ -615,8 +742,13 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.antwort({}, code=404)
             self.antwort({"ok": True})
+        except Konflikt as e:
+            self.antwort(e.args[0], code=409)
         except (ValueError, KeyError, TypeError, OSError) as e:
             self.antwort({"fehler": str(e)}, code=400)
+        except Exception as e:  # nie die Verbindung wortlos abbrechen
+            traceback.print_exc()
+            self.antwort({"fehler": f"Unerwarteter Fehler: {e}"}, code=500)
 
 
 def start():

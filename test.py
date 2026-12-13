@@ -1,4 +1,4 @@
-"""Ende-zu-Ende-Test ohne Kosten: Server wie im Container, echter PC-Helfer (aus dem Download), OmniRoute und GPU als Attrappen.
+"""Ende-zu-Ende-Test ohne Kosten: Server wie im Container, OmniRoute und lokale Dienste als Attrappen.
 
 python test.py   (braucht requests und pillow)
 """
@@ -14,14 +14,7 @@ sys.path.insert(0, str(HIER / "app"))
 import hochladen
 PASSWORT = "test-passwort-123"
 TOR = {"X-KB": "1"}
-STUB = """from pathlib import Path
-def lies(bild, welches):
-    if (Path(__file__).parent / "kaputt").exists():
-        raise RuntimeError("GPU weg")
-    return ["Anna Meyer"]
-def vram():
-    return 1
-"""
+GEFRAGT = []  # (Modell, mit Schluessel) in der Reihenfolge der Anfragen
 
 
 class Attrappe(BaseHTTPRequestHandler):
@@ -35,8 +28,12 @@ class Attrappe(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(roh)
 
+    def do_GET(self):
+        self.antwort(200, {"data": [{"id": "leser-a"}, {"id": "leser-b"}]})
+
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        GEFRAGT.append((q["model"], self.headers.get("Authorization")))
         time.sleep(1)  # so lange "denkt" das Modell
         inhalt = {"eintraege": [{"text": "Anna Meyer", "personen": [{"name": "Anna Meyer", "rolle": "x"}]}], "tags": ["Meyer", "Taufen"]}
         self.antwort(200, {"choices": [{"message": {"content": json.dumps(inhalt)}}], "usage": {}})
@@ -140,7 +137,6 @@ def pruefe_hochladen(t, basis, admin, sende):
 
 
 def main():
-    helfer = None
     attrappe = ThreadingHTTPServer(("127.0.0.1", 0), Attrappe)
     threading.Thread(target=attrappe.serve_forever, daemon=True).start()
     fake = f"http://127.0.0.1:{attrappe.server_port}"
@@ -191,8 +187,9 @@ def main():
                     time.sleep(0.2)
             # ohne Anmeldung nur die leere Seite, keine Daten
             assert hole("/").status_code == 200
-            assert hole("/logo.png").content.startswith(b"\x89PNG")
-            for pfad in ("/status", "/buecher", "/mitglieder", "/seite", "/helfer.zip"):
+            for bild in ("/logo.png", "/favicon.png"):
+                assert hole(bild).content.startswith(b"\x89PNG"), bild
+            for pfad in ("/status", "/buecher", "/mitglieder", "/seite"):
                 assert hole(pfad).status_code == 401, pfad
             assert sende("/start", {}).status_code == 401
             # erster Start: Admin nur mit dem Code aus dem Protokoll
@@ -217,7 +214,7 @@ def main():
             assert sende("/annehmen", {"token": token, "passwort": "berta-passwort-1"}, gast).status_code == 400
             # Mitglied: lesen ja, verwalten nein
             assert mitglied.get(basis + "/buecher", timeout=20).ok
-            for pfad in ("/mitglieder", "/helfer.zip"):
+            for pfad in ("/mitglieder",):
                 assert mitglied.get(basis + pfad, timeout=20).status_code == 403, pfad
             for pfad in ("/start", "/neu", "/quelle", "/plan", "/reihe", "/einladen", "/entfernen", "/postausgang", "/entscheiden"):
                 assert sende(pfad, {}, mitglied).status_code == 403, pfad
@@ -244,6 +241,10 @@ def main():
             assert sende("/reihe", {"buecher": []}).ok and sende("/start", {"gratis": True}).status_code == 400
             assert sende("/reihe", {"buecher": [anderes, "gibtsnicht", anderes]}).ok
             assert hole("/buecher").json()["reihe"] == [anderes]
+            # wer mit altem Stand speichert, loescht nicht, was ein anderer eingereiht hat
+            assert sende("/reihe", {"buecher": [], "vorher": []}).ok and hole("/buecher").json()["reihe"] == [anderes]
+            assert sende("/reihe", {"buecher": [], "vorher": [anderes]}).ok and hole("/buecher").json()["reihe"] == []
+            assert sende("/reihe", {"buecher": [anderes]}).ok
             assert sende("/start", {"gratis": True}).ok and warte()["text"] == "Fertig"
             # Korrektur: festgehalten wird, wer welches Wort geschrieben hat
             ziel_seite = {"buch": anderes, "seite": "Bild_1_l"}
@@ -271,6 +272,22 @@ def main():
             assert r.json()["tags"] == ["taufe nord", "x" * 40] or r.json()["tags"] == ["Taufe Nord", "x" * 40], r.json()
             assert hole("/tags", params=ziel_seite).json() == r.json()["tags"]
             assert [e["seite"] for e in index("taufe nord")] == ["Bild_1_l"]
+            # Favoriten: nur Admin, nur bekannte Dienste, doppelt zaehlt einmal
+            assert sende("/favorit", {"modell": "lmstudio:x", "an": True}, mitglied).status_code == 403
+            assert sende("/favorit", {"modell": "gibtsnicht:x", "an": True}).status_code == 400
+            sende("/favorit", {"modell": "lmstudio:x", "an": True})
+            assert sende("/favorit", {"modell": "lmstudio:x", "an": True}).json()["favoriten"] == ["lmstudio:x"]
+            assert hole("/ki").json()["favoriten"] == ["lmstudio:x"]
+            assert sende("/favorit", {"modell": "lmstudio:x", "an": False}).json()["favoriten"] == []
+            # Gleichzeitiges: nur die Tag-Aenderung zaehlt, und eine veraltete Fassung wird nicht ueberschrieben
+            jetzt = r.json()["tags"]
+            assert sende("/tags", {**ziel_seite, "dazu": ["Neu"]}, mitglied).json()["tags"] == jetzt + ["Neu"]
+            assert sende("/tags", {**ziel_seite, "weg": ["neu"]}, mitglied).json()["tags"] == jetzt
+            f = hole("/seite", params=ziel_seite).json()["fassung"]
+            assert sende("/korrektur", {**ziel_seite, "text": "Fassung A", "basis": f}, mitglied).ok
+            k = sende("/korrektur", {**ziel_seite, "text": "Fassung B", "basis": f})
+            assert k.status_code == 409 and k.json()["text"] == "Fassung A" and k.json()["fassung"] == f + 1, k.json()
+            assert sende("/korrektur", {**ziel_seite, "text": "Fassung B", "basis": f + 1}).ok
             assert sende("/tags", {**ziel_seite, "tags": "kein Array"}).status_code == 400
             assert sende("/tags", {"buch": "../..", "seite": "x", "tags": []}).status_code == 400
             assert sende("/tagvorschlag", ziel_seite, mitglied).status_code == 403  # kostet Kontingent: nur Admin
@@ -280,6 +297,26 @@ def main():
             assert mitglied.get(basis + "/index", timeout=20).ok
             assert requests.get(basis + "/index", timeout=20).status_code == 401
             assert len(hole("/seiten", params={"buch": anderes}).json()) == 11  # Tags zaehlen nicht als Seite
+            # Konten bearbeiten und Passwort zuruecksetzen: nur Admin
+            aendere = {"alt": "Berta", "name": "Berta B", "email": "neu@example.org", "rolle": "mitglied"}
+            for pfad in ("/konto-aendern", "/zuruecksetzen"):
+                assert sende(pfad, aendere, mitglied).status_code == 403, pfad
+            assert sende("/konto-aendern", {**aendere, "alt": "Chef", "name": "Chef", "rolle": "mitglied"}).status_code == 400
+            assert sende("/konto-aendern", {**aendere, "name": "chef"}).status_code == 400
+            assert sende("/konto-aendern", aendere).ok and mitglied.get(basis + "/ich", timeout=20).json()["name"] == "Berta B"
+            assert sende("/konto-aendern", {**aendere, "alt": "Berta B", "name": "Berta"}).ok
+            link = sende("/zuruecksetzen", {"name": "Berta", "adresse": basis}).json()["link"]
+            token = link.split("#einladung=")[1]
+            assert mitglied.get(basis + "/ich", timeout=20).ok  # erst das Benutzen meldet ab
+            frisch = requests.Session()
+            assert sende("/einladung", {"token": token}, frisch).json() == {"name": "Berta", "reset": True}
+            assert sende("/annehmen", {"token": token, "passwort": "kurz"}, frisch).status_code == 400
+            assert sende("/annehmen", {"token": token, "passwort": "berta-passwort-2"}, frisch).ok
+            assert mitglied.get(basis + "/ich", timeout=20).status_code == 401
+            assert sende("/annehmen", {"token": token, "passwort": "berta-passwort-3"}, gast).status_code == 400
+            assert sende("/anmelden", {"name": "Berta", "passwort": "berta-passwort-2"}, requests.Session()).ok
+            a, b = sende("/vergessen", {"wer": "Berta"}, gast), sende("/vergessen", {"wer": "gibtsnicht"}, gast)
+            assert a.ok and a.json() == b.json()  # verraet nicht, ob es das Konto gibt
             assert sende("/entfernen", {"name": "Berta"}).ok
             assert mitglied.get(basis + "/buecher", timeout=20).status_code == 401
             pruefe_hochladen(t, basis, admin, sende)
@@ -296,31 +333,55 @@ def main():
                 assert s["text"] == "Fertig", s
                 return modelle(gpu_buch, f"Bild_{nummer}_l")
 
-            # ohne PC-Helfer liest die Cloud als Zweiter
-            assert not hole("/status").json()["helfer"]
-            assert not any(m.startswith("trocr/") for m in lauf_mit(1, 100))
+            for nummer, farbe in ((1, 100), (2, 200), (4, 250)):
+                lauf_mit(nummer, farbe)
 
-            # Download: nur mit Anmeldung, nur mit sauberer Adresse, Helfer-Zugang nur mit Token
-            assert hole("/helfer.zip", params={"adresse": 'http://x" & calc'}).status_code == 400
-            assert requests.get(basis + "/helfer/ping", headers={"X-Token": "falsch"}, timeout=20).status_code == 403
-            assert hole("/helfer/auftrag").status_code == 403
-            z = zipfile.ZipFile(io.BytesIO(hole("/helfer.zip", params={"adresse": basis}).content))
-            assert {"helfer.py", "lokal.py", "requirements.txt", "installieren.bat", "installieren.ps1",
-                    "deinstallieren.bat", "verbindung.json"} <= set(z.namelist()), z.namelist()
-            assert b"\r\n" in z.read("installieren.bat")
-            z.extractall(t / "helfer")
-            (t / "helfer" / "lokal.py").write_text(STUB, encoding="utf-8")
+            # lokale Dienste: Key nur beim Admin setzbar und nie ausgeliefert; ein Buch in Durchgaengen
+            dienst = {"dienst": "lmstudio", "url": fake + "/v1", "key": "lm-geheim"}
+            assert sende("/dienst", dienst).ok
+            assert "lm-geheim" not in hole("/dienste").text and hole("/modelle", params={"dienst": "lmstudio"}).json() == ["leser-a", "leser-b"]
+            lokal = {"leser1": {"dienst": "lmstudio", "modell": "leser-a"}, "leser2": {"dienst": "lmstudio", "modell": "leser-b"}}
+            assert sende("/rollen", {"leser1": {"dienst": "lmstudio", "modell": ""}}).status_code == 400
+            assert sende("/rollen", lokal).ok
+            for i in (7, 8):
+                scan(t / "scans" / gpu_buch / f"Bild_{i}.jpg", falz=True, farbe=40 * i)
+            hole("/buecher")
+            GEFRAGT.clear()
+            assert sende("/start", {"buecher": [gpu_buch], "gratis": True}).ok and warte()["text"] == "Fertig"
+            assert [m for m, _ in GEFRAGT] == ["leser-a"] * 4 + ["leser-b"] * 4, GEFRAGT  # erst alle Seiten 1x, dann 2x
+            assert GEFRAGT[0][1] == "Bearer lm-geheim"
+            assert modelle(gpu_buch, "Bild_7_l") == ["lmstudio:leser-a", "lmstudio:leser-b"]
+            assert sende("/rollen", {}).ok
 
-            # der heruntergeladene Helfer verbindet sich selbst und liest mit
-            helfer = subprocess.Popen([sys.executable, str(t / "helfer" / "helfer.py")], env={**os.environ, "KL_HELFER_PORT": "18378"})
-            for _ in range(100):
-                if hole("/status").json()["helfer"]:
-                    break
-                time.sleep(0.2)
-            assert lauf_mit(2, 200)[1] == "trocr/19"
-            # Grafikkarte faellt aus: die Cloud springt ein
-            (t / "helfer" / "kaputt").write_text("")
-            assert not lauf_mit(4, 250)[1].startswith("trocr/")
+            # 2. Leser "Automatisch": die lokalen Modelle und die Cloud werden geprueft, der beste bleibt
+            gewaehlt = lambda: json.loads((t / "config" / "einstellungen.json").read_text(encoding="utf-8"))["zweitleser"][gpu_buch]
+            assert lauf_mit(5, 120)[1] == "lmstudio:leser-a"  # Gleichstand: der erste kostenlose Kandidat
+            assert len(gewaehlt()["kandidaten"]) == 3 and gewaehlt()["basis"] == "1. Leser", gewaehlt()
+            assert sende("/korrektur", {"buch": gpu_buch, "seite": "Bild_2_l", "text": "Anna Meyer"}).ok
+            assert lauf_mit(6, 220)[1] == "lmstudio:leser-a" and gewaehlt()["basis"] == "Korrekturen", gewaehlt()
+
+            # der Mensch entscheidet: eigene Testseite, das Buch wartet, nach der Wahl kommt die 2. Lesung
+            scan(t / "scans" / gpu_buch / "Bild_9.jpg", falz=True, farbe=270)
+            hole("/buecher")
+            wahl_ = {"buch": gpu_buch, "seiten": ["Bild_9_l"], "entscheider": "ich"}
+            assert sende("/proben", {**wahl_, "seiten": ["gibtsnicht"]}).status_code == 400
+            assert sende("/proben", wahl_).ok
+            assert hole("/seitenwahl", params={"buch": gpu_buch}).json()["gewaehlt"] == ["Bild_9_l"]
+            assert hole("/probebild", params={"buch": gpu_buch, "seite": "Bild_9_l"}).content.startswith(b"\xff\xd8")
+            assert sende("/start", {"buecher": [gpu_buch], "gratis": True}).ok and warte()["text"] == "Fertig"
+            assert hole("/status").json()["wartet"] == [gpu_buch] and not (t / "aus" / gpu_buch / "Bild_9_l.json").exists()
+            assert gewaehlt()["offen"] and list(gewaehlt()["soll"]) == ["Bild_9_l"] and gewaehlt()["ergebnisse"][0]["texte"]["Bild_9_l"]
+            assert sende("/zweitleser", {"buch": gpu_buch, "modell": "lmstudio:leser-b"}).ok and hole("/status").json()["wartet"] == []
+            assert sende("/start", {"buecher": [gpu_buch], "gratis": True}).ok and warte()["text"] == "Fertig"
+            assert modelle(gpu_buch, "Bild_9_l")[1] == "lmstudio:leser-b"
+
+            # Uebersicht ohne Texte, Texte einzeln; die eigene Teilnehmerliste darf auch den 1. Leser enthalten
+            kurz = next(b for b in hole("/ki").json()["buecher"] if b["buch"] == gpu_buch)
+            assert "soll" not in kurz and "texte" not in kurz["ergebnisse"][0], kurz
+            assert hole("/vergleich", params={"buch": gpu_buch}).json()["soll"]
+            eigene = ["lmstudio:leser-a", "lmstudio:leser-b"]
+            assert sende("/pruefung", {"modelle": eigene + eigene[:1]}).ok and hole("/ki").json()["teilnehmer"] == eigene
+            assert sende("/pruefung", {"modelle": ["quatsch"]}).status_code == 400
 
             # taeglicher Lauf: faellig setzen und den Planer arbeiten lassen
             assert sende("/plan", {"an": True, "zeit": "25:00", "buecher": [gpu_buch]}).status_code == 400
@@ -379,13 +440,29 @@ def main():
             r = konten.einladen("Carl", "c@example.org", "mitglied", basis)
             assert r["gesendet"] and post[1] == "tls" and r["link"] in post[3][1], (r, post)
             assert "geheim" not in json.dumps(konten.liste())
+            post.clear()
+            konten.testmail("ich@example.org")
+            assert post[-1][0] == "ich@example.org" and post[1] == "tls", post
+            for falsch in ("", "keine-adresse"):
+                try:
+                    konten.testmail(falsch)
+                except ValueError:
+                    continue
+                raise AssertionError(falsch)
+            # Passwort vergessen: Mail nur an die hinterlegte Adresse, mit der Adresse vom Admin, nicht oefter als alle 5 Minuten
+            konten.annehmen(r["link"].split("=")[1], "carl-passwort-1")
+            post.clear()
+            konten.vergessen("C@EXAMPLE.ORG").join()
+            assert post[3][0] == "c@example.org" and basis + "/#einladung=" in post[3][1], post
+            assert not konten.liste()["einladungen"]  # ein Reset ist keine Einladung
+            post.clear()
+            konten.vergessen("Carl").join()
+            konten.vergessen("gibtsnicht").join()
+            assert not post, post
             konten.smtp_speichern({"host": "boese.example.org", "absender": "a@example.org"})
             assert not konten.liste()["smtp"]["passwort_gesetzt"]  # altes Passwort geht nie an einen anderen Server
             print(f"ok (paralleler Lauf: {dauer:.1f} s statt 22 s nacheinander)")
         finally:
-            if helfer:
-                helfer.terminate()
-                helfer.wait()
             server.terminate()
             server.wait()
 
