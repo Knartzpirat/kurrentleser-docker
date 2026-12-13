@@ -1,14 +1,13 @@
 #!/bin/bash
-# Kurrentleser auf Unraid installieren oder aktualisieren. TOKEN = GitHub-Token mit Lesezugriff auf dieses Projekt.
+# Kurrentleser auf Unraid installieren oder aktualisieren.
 set -euo pipefail
 REPO=Knartzpirat/kurrentleser-docker
-: "${TOKEN:?TOKEN fehlt}"
 command -v docker >/dev/null || { echo "Docker ist auf diesem Server nicht aktiv"; exit 1; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 echo "Lade das Projekt ..."
-curl -fsSL -H "Authorization: Bearer $TOKEN" "https://api.github.com/repos/$REPO/tarball/main" | tar -xz -C "$tmp" --strip-components=1
+curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" | tar -xz -C "$tmp" --strip-components=1
 echo "Baue das Image ..."
 docker build -t kurrentleser:lokal "$tmp"
 
