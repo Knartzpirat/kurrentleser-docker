@@ -164,8 +164,8 @@ def einladen(name, email, rolle, adresse, hochladen=False):
     ergebnis = {"link": link, "gesendet": False, "fehler": ""}
     if email and smtp.get("host"):
         try:
-            sende_mail(smtp, email, "Einladung zum Kurrentleser",
-                       f"Hallo {name},\n\ndu bist zum Kurrentleser eingeladen. Vergib dein Passwort hier:\n{link}\n\n"
+            sende_mail(smtp, email, "Einladung zu Kurrentrixx",
+                       f"Hallo {name},\n\ndu bist zu Kurrentrixx eingeladen. Vergib dein Passwort hier:\n{link}\n\n"
                        f"Der Link gilt {EINLADUNG_TAGE} Tage und nur einmal.\n")
             ergebnis["gesendet"] = True
         except (OSError, smtplib.SMTPException) as e:

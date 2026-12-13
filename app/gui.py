@@ -1,20 +1,22 @@
 """Oberflaeche im Browser. Im Container: python gui.py, erreichbar auf Port 8377 (Anmeldung mit eigenen Konten)."""
 import difflib, hmac, io, json, os, queue, re, secrets, shutil, sys, threading, time, zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
+import ablage
 import hochladen
 import kb
 import konten
+import mcp
 
 PORT = int(os.environ.get("KL_PORT", 8377))
 BIND = os.environ.get("KL_BIND", "127.0.0.1")
 PARALLEL = max(1, int(os.environ.get("KL_PARALLEL") or 3))
 # Laeufe, Schluessel, Kosten und Konten verwaltet nur der Admin
-MITGLIED_DARF = {"/korrektur", "/passwort", "/abmelden"}
+MITGLIED_DARF = {"/korrektur", "/tags", "/passwort", "/abmelden"}
 NUR_ADMIN_LESEN = {"/helfer.zip", "/mitglieder"}
 DOWNLOADS = {"pdf": ("buch.pdf", "application/pdf"), "text": ("buch.md", "text/markdown; charset=utf-8"),
              "personen": ("personen.csv", "text/csv; charset=utf-8")}
@@ -138,29 +140,52 @@ def starte(arbeit):
     return True
 
 
+def reihe():
+    """Was als Naechstes gelesen wird, in dieser Reihenfolge. Frueher stand die Auswahl im Tagesplan."""
+    gespeichert = kb.einst.get("reihe", kb.einst.get("taeglich", {}).get("buecher", []))
+    return [b for b in gespeichert if b in buecher()]
+
+
+def reihe_setzen(namen):
+    if not isinstance(namen, list):
+        raise ValueError("unbekannte Anfrage")
+    kb.einst["reihe"] = [b for b in dict.fromkeys(str(n) for n in namen) if b in buecher()]
+    kb.speichere_einst()
+
+
+def offene(buch):
+    return [b for b in sorted((kb.QUELLE / buch).glob("*.jpg"))
+            if not all((kb.AUS / buch / f"{b.stem}_{k}.json").exists() for k in kb.teile(buch, b.name))]
+
+
 def lauf(auswahl):
-    offen = []
-    for buch in auswahl:
-        for b in sorted((kb.QUELLE / buch).glob("*.jpg")):
-            if not all((kb.AUS / buch / f"{b.stem}_{k}.json").exists() for k in kb.teile(buch, b.name)):
-                offen.append(b)
-    status["gesamt"] = len(offen)
+    """auswahl: feste Liste oder Funktion. Eine Funktion wird vor jeder Seite neu gefragt, so wirkt ein Umsortieren sofort."""
+    liste = auswahl if callable(auswahl) else lambda: auswahl
+    versucht, laufend, beruehrt = set(), {}, set()
     pool = ThreadPoolExecutor(PARALLEL)
     try:
         status.update(schritt=1, text="Scan vorbereiten")
-        auftraege = {pool.submit(kb.verarbeite, b): b for b in offen}
-        for auftrag in as_completed(auftraege):
-            b = auftraege[auftrag]
-            ausgelassen = auftrag.result()  # eine Seite darf den Lauf nicht anhalten
-            for n, grund in ausgelassen:
-                log(f"{b.parent.name}: {n} uebersprungen ({grund})")
-            if not ausgelassen:
-                log(f"{b.parent.name}: {b.stem} fertig")
-            kb.gesamt(b.parent.relative_to(kb.QUELLE).as_posix())  # Gesamtdateien laufen mit
-            status["fertig"] += 1
+        while True:
+            rest = [(buch, b) for buch in liste() for b in offene(buch) if b not in versucht]
+            status["gesamt"] = status["fertig"] + len(laufend) + len(rest)
+            for buch, b in rest[:PARALLEL - len(laufend)]:
+                versucht.add(b)
+                beruehrt.add(buch)
+                laufend[pool.submit(kb.verarbeite, b)] = b
+            if not laufend:
+                break
+            for auftrag in wait(laufend, return_when=FIRST_COMPLETED).done:
+                b = laufend.pop(auftrag)
+                ausgelassen = auftrag.result()  # eine Seite darf den Lauf nicht anhalten
+                for n, grund in ausgelassen:
+                    log(f"{b.parent.name}: {n} uebersprungen ({grund})")
+                if not ausgelassen:
+                    log(f"{b.parent.name}: {b.stem} fertig")
+                kb.gesamt(b.parent.relative_to(kb.QUELLE).as_posix())  # Gesamtdateien laufen mit
+                status["fertig"] += 1
     finally:
         pool.shutdown(wait=True, cancel_futures=True)  # angefangene Aufrufe zu Ende bringen, keine neuen
-        kb.gesamt_alle(pdf_fuer=auswahl)
+        kb.gesamt_alle(pdf_fuer=sorted(beruehrt | set(liste())))
 
 
 def neu_scannen(buch, name):
@@ -260,17 +285,20 @@ def seite(buch, name):
 
 
 def plan():
-    return {"an": False, "zeit": "09:15", "gratis": True, "buecher": [], **kb.einst.get("taeglich", {})}
+    return {"an": False, "zeit": "09:15", "gratis": True, **kb.einst.get("taeglich", {}), "buecher": reihe()}
 
 
 def plan_speichern(q):
     zeit = str(q.get("zeit", ""))
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", zeit):
         raise ValueError("Uhrzeit als HH:MM angeben")
-    auswahl = [b for b in q.get("buecher", []) if b in buecher()]
-    if q.get("an") and not auswahl:
-        raise ValueError("fuer den taeglichen Lauf zuerst Buecher ankreuzen")
-    neu = {"an": bool(q.get("an")), "zeit": zeit, "gratis": bool(q.get("gratis")), "buecher": auswahl}
+    if "buecher" in q:
+        reihe_setzen(q["buecher"])
+    else:
+        kb.einst.setdefault("reihe", kb.einst.get("taeglich", {}).get("buecher", []))
+    if q.get("an") and not reihe():
+        raise ValueError("fuer den taeglichen Lauf zuerst Buecher in die Warteschlange stellen")
+    neu = {"an": bool(q.get("an")), "zeit": zeit, "gratis": bool(q.get("gratis"))}
     # liegt die Uhrzeit heute schon hinter uns, beginnt der Plan erst morgen
     neu["zuletzt"] = time.strftime("%Y-%m-%d") if time.strftime("%H:%M") >= zeit else ""
     kb.einst["taeglich"] = neu
@@ -286,12 +314,12 @@ def planer_schritt():
     if not faellig(p, time.localtime()) or status["laeuft"]:
         return
     kb.abgleichen()
-    auswahl = [b for b in p["buecher"] if b in buecher()]
+    kb.einst.setdefault("reihe", p["buecher"])  # alte Auswahl uebernehmen, bevor sie aus dem Plan faellt
     kb.einst["taeglich"] = {**p, "zuletzt": time.strftime("%Y-%m-%d")}
     kb.speichere_einst()
-    if auswahl:
+    if reihe():
         kb.nur_gratis = p["gratis"]
-        starte(lambda: lauf(auswahl))
+        starte(lambda: lauf(reihe))
 
 
 def planer():
@@ -313,8 +341,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", typ)
         self.send_header("Content-Length", str(len(inhalt)))
-        self.send_header("Cache-Control", "no-store")
-        for name, wert in (kopf or {}).items():
+        kopf = {"Cache-Control": "no-store", **(kopf or {})}
+        for name, wert in kopf.items():
             self.send_header(name, wert)
         if datei:
             self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(datei))
@@ -353,6 +381,23 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self.antwort({}, code=401)
         self.antwort({"ok": True}, kopf=self.cookie(sid))
+
+    def mcp(self):
+        """Zugang fuer KI-Assistenten: eigener Schluessel statt Anmeldung, nur lesend."""
+        herkunft = self.headers.get("Origin")
+        if herkunft and urlparse(herkunft).netloc != self.headers.get("Host"):
+            return self.antwort({}, code=403)  # fremde Webseite im Browser
+        if not mcp.erlaubt(self.headers.get("Authorization")):
+            time.sleep(1)
+            return self.antwort({}, code=401)
+        schema = "https" if self.headers.get("X-Forwarded-Proto") == "https" else "http"
+        try:
+            a = mcp.antworte(self.anfrage(), f"{schema}://{self.headers.get('Host', '')}")
+        except ValueError as e:
+            return self.antwort({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}}, code=400)
+        if a is None:
+            return self.antwort(b"", "text/plain", code=202)
+        self.antwort(a)
 
     def helfer(self):
         """Anfragen des PC-Helfers, angemeldet mit seinem eigenen Token statt mit dem Passwort."""
@@ -413,11 +458,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/helfer/"):
             return self.helfer()
+        if self.path == "/mcp":  # kein dauerhafter Datenstrom
+            return self.antwort({}, code=405)
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/":  # ohne Daten; die Seite zeigt Anmeldung oder Oberflaeche
             return self.antwort((kb.HIER / "gui.html").read_bytes(), "text/html; charset=utf-8",
                                 kopf={"X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"})
+        if u.path == "/logo.png":
+            return self.antwort((kb.HIER / "logo.png").read_bytes(), "image/png")
         ich = konten.wer(self.sitzung())
         if u.path == "/ich":
             return self.antwort(ich or {"einrichtung": bool(konten.einrichtungscode)}, code=200 if ich else 401)
@@ -431,12 +480,12 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/status":
                 self.antwort({**status, "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT, "helfer": helfer_da()})
             elif u.path == "/plan":
-                self.antwort({**plan(), "fest": kb.FEST})
+                self.antwort({**plan(), "fest": kb.FEST, "mcp": mcp.aktiv()})
             elif u.path == "/buecher":
                 if not status["laeuft"]:  # waehrend eines Laufs nichts verschieben
                     kb.abgleichen()
                 self.antwort({"quelle": str(kb.QUELLE), "ausgabe": str(kb.AUS), "hinweise": kb.HINWEISE,
-                              "ereignisse": kb.EREIGNISSE, "buecher": list(uebersicht())})
+                              "ereignisse": kb.EREIGNISSE, "buecher": list(uebersicht()), "reihe": reihe()})
             elif u.path == "/datei":
                 if q.get("buch") not in buecher() or q.get("art") not in DOWNLOADS:
                     raise ValueError("unbekannte Datei")
@@ -444,7 +493,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.antwort((kb.AUS / q["buch"] / "_gesamt" / name).read_bytes(), typ,
                              datei=f"{Path(q['buch']).name} - {name}")
             elif u.path == "/helfer.zip":
-                self.antwort(helfer_paket(q.get("adresse", "").rstrip("/")), "application/zip", datei="kurrentleser-helfer.zip")
+                self.antwort(helfer_paket(q.get("adresse", "").rstrip("/")), "application/zip", datei="kurrentrixx-helfer.zip")
             elif u.path == "/vorschau":
                 self.antwort(vorschau, "image/jpeg")
             elif u.path == "/seiten":
@@ -459,6 +508,12 @@ class Handler(BaseHTTPRequestHandler):
                     if not (f.parent.parent / f"{f.stem}.json").exists():
                         liste.append({"name": f.stem, "fehler": f.read_text(encoding="utf-8")})
                 self.antwort(liste)
+            elif u.path == "/index":
+                self.antwort(list(ablage.index(buecher(), q.get("q", "")[:200])))
+            elif u.path == "/tags":
+                self.antwort(ablage.tags(self.ziel(q)[0]).get(q["seite"], []))
+            elif u.path == "/mini":
+                self.antwort(ablage.mini(*self.ziel(q)), "image/jpeg", kopf={"Cache-Control": "private, max-age=86400"})
             elif u.path == "/messung":
                 self.antwort(kb.messwerte())
             elif u.path == "/seite":
@@ -479,6 +534,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path.startswith("/helfer/"):
             return self.helfer()
+        if self.path == "/mcp":
+            return self.mcp()
         # Der eigene Header zwingt fremde Webseiten in eine Vorabfrage, die hier scheitert.
         if self.headers.get("X-KB") != "1":
             return self.antwort({}, code=403)
@@ -503,6 +560,10 @@ class Handler(BaseHTTPRequestHandler):
                 konten.recht_hochladen(str(q.get("name", "")), q.get("hochladen"))
             elif self.path == "/entfernen":
                 konten.entfernen(str(q.get("name", "")), ich["name"])
+            elif self.path == "/mcp-schluessel":
+                if q.get("an"):
+                    return self.antwort({"ok": True, "schluessel": mcp.schluessel_neu()})
+                mcp.schluessel_weg()
             elif self.path == "/postausgang":
                 konten.smtp_speichern(q)
             elif self.path == "/stopp":
@@ -510,13 +571,15 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/start":
                 if not status["laeuft"]:
                     kb.abgleichen()
-                auswahl = [b for b in q["buecher"] if b in buecher()]
-                if not auswahl:
+                auswahl = [b for b in q["buecher"] if b in buecher()] if "buecher" in q else reihe
+                if not (auswahl() if callable(auswahl) else auswahl):
                     raise ValueError("kein Buch ausgewaehlt")
                 if status["laeuft"]:
                     raise ValueError("es laeuft schon ein Auftrag")
                 kb.nur_gratis = bool(q.get("gratis"))
                 starte(lambda: lauf(auswahl))
+            elif self.path == "/reihe":  # auch waehrend eines Laufs
+                reihe_setzen(q["buecher"])
             elif self.path == "/neu":
                 buch, name = self.ziel(q)
                 if status["laeuft"]:
@@ -535,6 +598,12 @@ class Handler(BaseHTTPRequestHandler):
                 if status["laeuft"]:
                     raise ValueError("erst den laufenden Auftrag abwarten")
                 entscheide(*self.ziel(q), bool(q.get("nehmen")))
+            elif self.path == "/tags":
+                return self.antwort({"tags": ablage.tags_setzen(*self.ziel(q), q["tags"])})
+            elif self.path == "/tagvorschlag":
+                buch, name = self.ziel(q)
+                vorhandene = sorted({t for b in buecher() for l in ablage.tags(b).values() for t in l})
+                return self.antwort({"tags": ablage.vorschlag(buch, name, vorhandene, q.get("gratis") is not False)})
             elif self.path == "/korrektur":
                 speichere_korrektur(*self.ziel(q), q["text"], ich["name"])
             elif self.path == "/quelle":

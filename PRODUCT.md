@@ -9,7 +9,7 @@ web
 ## Users
 
 Familien- und Ortsforscher, die alte handschriftliche Kirchenbücher auswerten: der Betreiber selbst und auch fremde
-Forscher, die den Kurrentleser bei sich installieren. Sie arbeiten am PC-Bildschirm, lesen lange am Stück und brauchen
+Forscher, die Kurrentrixx bei sich installieren. Sie arbeiten am PC-Bildschirm, lesen lange am Stück und brauchen
 große, gut lesbare Schrift. Nicht jeder von ihnen kennt oder nutzt OmniRoute.
 
 ## Product Purpose
@@ -56,7 +56,8 @@ Offen:
 
 ## Brand Commitments
 
-Name „Kurrentleser“. Oberfläche und Texte auf Deutsch.
+Name „Kurrentrixx“ (früher „Kurrentleser“; Repository, Image und Ordner heißen noch so). Logo: `app/logo.png`,
+dunkelblaue Kachel mit verschwommener Handschrift, die zu klarer Schrift wird. Oberfläche und Texte auf Deutsch.
 
 ## Evidence on Hand
 

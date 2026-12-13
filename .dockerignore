@@ -2,6 +2,7 @@
 !requirements.txt
 !app/*.py
 !app/gui.html
+!app/logo.png
 !pc-helfer/*.py
 !pc-helfer/*.txt
 !pc-helfer/*.bat

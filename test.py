@@ -38,7 +38,7 @@ class Attrappe(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
         time.sleep(1)  # so lange "denkt" das Modell
-        inhalt = {"eintraege": [{"text": "Anna Meyer", "personen": [{"name": "Anna Meyer", "rolle": "x"}]}]}
+        inhalt = {"eintraege": [{"text": "Anna Meyer", "personen": [{"name": "Anna Meyer", "rolle": "x"}]}], "tags": ["Meyer", "Taufen"]}
         self.antwort(200, {"choices": [{"message": {"content": json.dumps(inhalt)}}], "usage": {}})
 
 
@@ -50,6 +50,37 @@ def scan(pfad, falz, farbe):
         stift.rectangle((290, 0, 305, 400), fill=60)
     pfad.parent.mkdir(parents=True, exist_ok=True)
     im.save(pfad)
+
+
+def pruefe_mcp(basis, admin, mitglied, sende, ziel):
+    """Lesender Zugang fuer KI-Assistenten: nur mit Schluessel, den nur der Admin erzeugt."""
+    def rpc(schluessel, methode, params=None, nr=1, **kopf):
+        q = {"jsonrpc": "2.0", "method": methode, "params": params or {}, **({} if nr is None else {"id": nr})}
+        return requests.post(basis + "/mcp", json=q, headers={"Authorization": "Bearer " + schluessel, **kopf}, timeout=60)
+
+    assert rpc("egal", "tools/list").status_code == 401  # ohne Schluessel ist der Zugang zu
+    assert sende("/mcp-schluessel", {"an": True}, mitglied).status_code == 403
+    s = sende("/mcp-schluessel", {"an": True}).json()["schluessel"]
+    assert admin.get(basis + "/plan", timeout=20).json()["mcp"]
+    assert rpc("falsch", "tools/list").status_code == 401
+    assert requests.post(basis + "/mcp", json={}, cookies=admin.cookies, timeout=20).status_code == 401  # Anmeldung reicht nicht
+    assert rpc(s, "tools/list", Origin="http://boese.example").status_code == 403
+    assert rpc(s, "initialize", {"protocolVersion": "2025-03-26"}).json()["result"]["protocolVersion"] == "2025-03-26"
+    assert rpc(s, "notifications/initialized", nr=None).status_code == 202
+    assert [w["name"] for w in rpc(s, "tools/list").json()["result"]["tools"]] == ["buecher", "suche", "seite", "scan"]
+
+    def ruf(name, **a):
+        return rpc(s, "tools/call", {"name": name, "arguments": a}).json()["result"]
+
+    lies = lambda name, **a: json.loads(ruf(name, **a)["content"][0]["text"])
+    assert lies("buecher")[0]["buch"] == ziel["buch"]
+    t = lies("suche", suche="Meyer Maria")
+    assert t["treffer_gesamt"] == 1 and t["treffer"][0]["link"].startswith(basis + "/#buch="), t
+    d = lies("seite", **ziel)
+    assert d["von_hand_geprueft"] and "Meier" in d["text"] and d["quelle"]["haelfte"] == "links", d
+    assert ruf("scan", **ziel)["content"][0]["mimeType"] == "image/jpeg"
+    assert ruf("seite", buch="../..", seite="x")["isError"]
+    assert sende("/mcp-schluessel", {"an": False}).ok and rpc(s, "tools/list").status_code == 401
 
 
 def pruefe_hochladen(t, basis, admin, sende):
@@ -160,6 +191,7 @@ def main():
                     time.sleep(0.2)
             # ohne Anmeldung nur die leere Seite, keine Daten
             assert hole("/").status_code == 200
+            assert hole("/logo.png").content.startswith(b"\x89PNG")
             for pfad in ("/status", "/buecher", "/mitglieder", "/seite", "/helfer.zip"):
                 assert hole(pfad).status_code == 401, pfad
             assert sende("/start", {}).status_code == 401
@@ -187,7 +219,7 @@ def main():
             assert mitglied.get(basis + "/buecher", timeout=20).ok
             for pfad in ("/mitglieder", "/helfer.zip"):
                 assert mitglied.get(basis + pfad, timeout=20).status_code == 403, pfad
-            for pfad in ("/start", "/neu", "/quelle", "/plan", "/einladen", "/entfernen", "/postausgang", "/entscheiden"):
+            for pfad in ("/start", "/neu", "/quelle", "/plan", "/reihe", "/einladen", "/entfernen", "/postausgang", "/entscheiden"):
                 assert sende(pfad, {}, mitglied).status_code == 403, pfad
             gespeichert = json.loads((t / "config" / "konten.json").read_text(encoding="utf-8"))
             assert PASSWORT not in json.dumps(gespeichert) and token not in json.dumps(gespeichert)
@@ -207,6 +239,12 @@ def main():
             assert s["text"] == "Fertig" and s["fertig"] == 6 and dauer < 15, (s, dauer)
             assert sum(v["n"] for v in s["verbrauch"].values()) == 22, s["verbrauch"]  # Zaehler ohne Verluste
             assert hole("/buecher").json()["buecher"][0]["fertig"] == 11
+            # Warteschlange: Unbekanntes und Doppeltes faellt weg; /start ohne Auswahl liest sie
+            assert sende("/reihe", {"buecher": "x"}).status_code == 400
+            assert sende("/reihe", {"buecher": []}).ok and sende("/start", {"gratis": True}).status_code == 400
+            assert sende("/reihe", {"buecher": [anderes, "gibtsnicht", anderes]}).ok
+            assert hole("/buecher").json()["reihe"] == [anderes]
+            assert sende("/start", {"gratis": True}).ok and warte()["text"] == "Fertig"
             # Korrektur: festgehalten wird, wer welches Wort geschrieben hat
             ziel_seite = {"buch": anderes, "seite": "Bild_1_l"}
             assert sende("/korrektur", {**ziel_seite, "text": "Anna Maria Meyer"}, mitglied).ok
@@ -214,6 +252,34 @@ def main():
             d = hole("/seite", params=ziel_seite).json()
             assert d["autoren"][-3:] == [None, "Berta", "Chef"] or d["autoren"][-2:] == ["Berta", "Chef"], d
             assert d["stand"][0]["wer"] == "Chef"
+            # Uebersicht, Suche (auch in der Korrektur), Tags, Vorschlag und Vorschaubild
+            index = lambda q="": hole("/index", params={"q": q}).json()
+            assert len(index()) == 11 and all(e["gelesen"] and "text" not in e for e in index())
+            treffer = index("meier maria")
+            assert [e["seite"] for e in treffer] == ["Bild_1_l"] and "Meier" in treffer[0]["auszug"], treffer
+            assert all(e["auszug"] for e in hole("/index").json() if e["gelesen"])
+            assert not index("gibtesnicht")
+            # andere Schreibweise: Meyer findet Meier, aber nicht alles Aehnliche
+            assert [e["seite"] for e in index("meyer maria")] == ["Bild_1_l"] and index("mayer") and not index("mauer")
+            import ablage
+            assert len({ablage.form(w) for w in ("Meyer", "Meier", "Mayer", "Maier")}) == 1
+            assert ablage.form("Schmidt") == ablage.form("Schmid") and ablage.form("Catharina") == ablage.form("Katharine")
+            assert ablage.form("Meyer") != ablage.form("Mauer") and ablage.form("Müller") != ablage.form("Möller")
+            assert ablage.stelle_von("meyer", "otto altmeier", "otto altmeier") is not None
+            pruefe_mcp(basis, admin, mitglied, sende, ziel_seite)
+            r = sende("/tags", {**ziel_seite, "tags": [" Taufe  Nord ", "taufe nord", "", "x" * 99]}, mitglied)
+            assert r.json()["tags"] == ["taufe nord", "x" * 40] or r.json()["tags"] == ["Taufe Nord", "x" * 40], r.json()
+            assert hole("/tags", params=ziel_seite).json() == r.json()["tags"]
+            assert [e["seite"] for e in index("taufe nord")] == ["Bild_1_l"]
+            assert sende("/tags", {**ziel_seite, "tags": "kein Array"}).status_code == 400
+            assert sende("/tags", {"buch": "../..", "seite": "x", "tags": []}).status_code == 400
+            assert sende("/tagvorschlag", ziel_seite, mitglied).status_code == 403  # kostet Kontingent: nur Admin
+            assert sende("/tagvorschlag", ziel_seite).json() == {"tags": ["Meyer", "Taufen"]}
+            bild = hole("/mini", params=ziel_seite)
+            assert bild.content.startswith(b"\xff\xd8") and "max-age" in bild.headers["Cache-Control"]
+            assert mitglied.get(basis + "/index", timeout=20).ok
+            assert requests.get(basis + "/index", timeout=20).status_code == 401
+            assert len(hole("/seiten", params={"buch": anderes}).json()) == 11  # Tags zaehlen nicht als Seite
             assert sende("/entfernen", {"name": "Berta"}).ok
             assert mitglied.get(basis + "/buecher", timeout=20).status_code == 401
             pruefe_hochladen(t, basis, admin, sende)

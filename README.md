@@ -1,4 +1,8 @@
-# Kurrentleser für Unraid
+# Kurrentrixx
+
+<img src="app/logo.png" alt="Kurrentrixx-Logo" width="160">
+
+Für Unraid. Projekt, Image und Container tragen technisch noch den alten Namen `kurrentleser`.
 
 Liest alte Handschriften (Kirchenbücher und andere Dokumente) über OmniRoute, mit zwei Lesern und Schiedsrichter.
 Unraid erledigt alles; ein PC mit NVIDIA-Karte kann optional als zweiter Leser mithelfen.
@@ -54,9 +58,21 @@ Ein Windows-PC mit NVIDIA-Karte liest als zweiter Leser mit, solange er an ist. 
 Der PC fragt selbst beim Server nach Arbeit: keine IP-Adresse, kein offener Port am PC. Entfernen:
 `%LOCALAPPDATA%\KurrentleserHelfer\deinstallieren.bat`. Hinter Cloudflare Access muss der PC die Heimnetz-Adresse benutzen.
 
+## Zugang für KI-Assistenten (optional)
+
+Claude und andere Programme mit MCP können die Seiten durchsuchen, lesen und die Scans ansehen, aber nichts ändern.
+
+1. Als Admin unter **Einstellungen → Zugang für KI-Assistenten** einen Schlüssel erzeugen.
+2. Den angezeigten Befehl (`claude mcp add …`) einmal am PC ausführen. Der Schlüssel wird nur dabei angezeigt.
+
+Die Adresse ist `/mcp`. Steht vor der Domain zusätzlich Cloudflare Access, muss `/mcp` davon ausgenommen sein
+oder die Verbindung im Heimnetz laufen. **Zugang abschalten** macht den Schlüssel sofort ungültig.
+
 ## Gut zu wissen
-- Täglicher Lauf: Bücher ankreuzen, unter **Täglicher Lauf** speichern.
+- Reihenfolge: unter **Verwalten** Bücher in **Als Nächstes** stellen und sortieren, auch während gelesen wird.
+- Täglicher Lauf: unter **Verwalten** einschalten, er liest dieselbe Warteschlange.
 - Ergebnisse gibt es in der Freigabe und als Download beim Buch.
 - Der OmniRoute-Schlüssel steht im Unraid-Template im Klartext auf dem USB-Stick, wie bei anderen Containern auch.
   Passwörter werden nur gehasht gespeichert; das Passwort des Mail-Postausgangs muss in `konten.json` lesbar bleiben.
 - Test ohne Kosten: `python test.py`.
+- Die Suche findet Namen auch in anderer Schreibweise: Meyer, Meier und Mayer, Schmidt und Schmid.

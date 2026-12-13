@@ -9,7 +9,8 @@
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Liest alte Handschriften (Kirchenbuecher) ueber OmniRoute.</Overview>
+  <Overview>Kurrentrixx liest alte Handschriften (Kirchenbuecher) ueber OmniRoute.</Overview>
+  <Icon>https://raw.githubusercontent.com/Knartzpirat/kurrentleser-docker/main/app/logo.png</Icon>
   <Category>Productivity:</Category>
   <WebUI>http://[IP]:[PORT:8377]</WebUI>
   <ExtraParams>--user 99:100 --cap-drop=ALL --security-opt no-new-privileges:true --restart unless-stopped</ExtraParams>
