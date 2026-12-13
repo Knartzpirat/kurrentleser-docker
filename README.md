@@ -24,9 +24,16 @@ Beim Tunnel einen Public Hostname mit dem Dienst `http://IP-DES-UNRAID:8377` anl
 dieselbe Adresse schützen, damit nicht allein das Passwort im Internet steht.
 
 ## PC-Helfer (optional)
-Auf dem PC `pc-helfer\helfer.bat` starten (Python mit den Paketen aus `pc-helfer\requirements.txt`, NVIDIA-Karte).
-In der Firewall nur private Netzwerke erlauben. Den Inhalt von `pc-helfer\token.txt` im Container als **PC-Helfer Token** eintragen,
-dazu `http://PC-IP:8378`. Ist der PC aus, liest ein Cloud-Modell als Zweiter.
+Ein Windows-PC mit NVIDIA-Karte liest als zweiter Leser mit, solange er an ist. Sonst liest sofort ein Cloud-Modell.
+
+1. Am PC die Oberfläche öffnen, unter **PC-Helfer** die Adresse prüfen (im Heimnetz `http://IP-DES-UNRAID:8377`)
+   und **PC-Helfer herunterladen**.
+2. ZIP entpacken, **installieren.bat** doppelklicken. Es richtet Python und die GPU-Pakete ein (einige GB),
+   startet den Helfer und trägt ihn in den Autostart ein.
+3. In der Oberfläche steht dann „Ein PC ist verbunden“.
+
+Der PC fragt selbst beim Server nach Arbeit: keine IP-Adresse, kein offener Port am PC. Entfernen:
+`%LOCALAPPDATA%\KurrentleserHelfer\deinstallieren.bat`. Hinter Cloudflare Access muss der PC die Heimnetz-Adresse benutzen.
 
 ## Gut zu wissen
 - Täglicher Lauf: Bücher ankreuzen, unter **Täglicher Lauf** speichern.

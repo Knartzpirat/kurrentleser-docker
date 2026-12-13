@@ -2,3 +2,7 @@
 !requirements.txt
 !app/*.py
 !app/gui.html
+!pc-helfer/*.py
+!pc-helfer/*.txt
+!pc-helfer/*.bat
+!pc-helfer/*.ps1

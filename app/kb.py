@@ -6,7 +6,7 @@ python kb.py bewerten        Modelle gegen deine Korrekturen messen
 python kb.py selbsttest
 Fertige Schritte werden uebersprungen: nach Abbruch einfach neu starten.
 """
-import base64, csv, difflib, importlib.util, io, json, os, re, shutil, sys, textwrap, threading, time
+import base64, csv, difflib, io, json, os, re, shutil, sys, textwrap, threading, time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -96,7 +96,6 @@ def korrektur(buch, name):
 
 
 OMNI = os.environ.get("OMNIROUTE_URL") or einst.get("omniroute", "http://localhost:20128/v1")
-LOKAL_URL = os.environ.get("LOKAL_URL", "").rstrip("/")  # GPU-Helfer auf dem PC, z.B. http://PC-IP:8378
 
 # Erster Leser = Ergebnis. Eigener Google-Schluessel; Gratisstufe nur 20 Anfragen/Tag. Flash Lite erfindet zu viel.
 # Google zaehlt das Gratislimit je Modell (ca. 20/Tag): ist eines leer, kommt das naechste dran.
@@ -145,6 +144,9 @@ PROMPTS = {"kirchenbuch": PROMPT, "freitext": FREITEXT}
 
 nur_gratis = False  # True: nur Gratismodelle und GPU, kein Abo, kein Schiedsrichter
 melde = lambda **kw: None  # die GUI haengt hier ihre Fortschrittsanzeige ein
+# GPU-Leser auf dem PC: die GUI haengt ihren PC-Helfer ein. Ohne ihn liest ein Cloud-Modell als Zweiter.
+gpu_da = lambda: False
+gpu_lies = None
 
 
 def verbrauch(modell=None, **mess):
@@ -222,14 +224,7 @@ def frage_eins(modell, prompt, bild, kontingent=False):
     voll = 0
     if modell.startswith("trocr/"):
         t0 = time.time()
-        if LOKAL_URL:
-            r = requests.post(f"{LOKAL_URL}/lies?welches={modell[6:]}", data=bild, timeout=900,
-                              headers={"X-Token": os.environ.get("LOKAL_TOKEN", "")})
-            r.raise_for_status()
-            zeilen, vram = r.json()["zeilen"], r.json()["vram"]
-        else:
-            import lokal  # braucht die GPU-Pakete
-            zeilen, vram = lokal.lies(Image.open(io.BytesIO(bild)), modell[6:]), lokal.vram()
+        zeilen, vram = gpu_lies(bild, modell[6:])
         verbrauch(modell, sek=time.time() - t0, vram=vram)
         return {"eintraege": [{"text": "\n".join(zeilen)}]}
     url, name, kopf = OMNI, modell, {"Authorization": "Bearer " + api_key()}
@@ -259,16 +254,6 @@ def frage_eins(modell, prompt, bild, kontingent=False):
             print(f"    {modell} Versuch {versuch + 1}: {e}")
             time.sleep(15 * 2 ** versuch)
     sys.exit(f"{modell} antwortet nicht (Kontingent leer?). Spaeter neu starten, Fertiges bleibt erhalten.")
-
-
-def gpu_da():
-    """Ist der GPU-Leser gerade erreichbar? Sonst liest sofort ein Cloud-Modell als Zweiter."""
-    if not LOKAL_URL:
-        return bool(importlib.util.find_spec("torch") and importlib.util.find_spec("lokal"))
-    try:
-        return requests.get(LOKAL_URL + "/ping", headers={"X-Token": os.environ.get("LOKAL_TOKEN", "")}, timeout=3).ok
-    except requests.RequestException:
-        return False
 
 
 def haelften(pfad, teile="lr"):
@@ -679,10 +664,6 @@ def selbsttest():
                 assert pdf[int(z[:10]):].startswith(b"%d 0 obj" % (i + 1))
     AUS, BUECHER = alt
     register.selbsttest()
-    global LOKAL_URL
-    merke, LOKAL_URL = LOKAL_URL, "http://127.0.0.1:9"  # niemand antwortet dort
-    assert not gpu_da()
-    LOKAL_URL = merke
     print("ok")
 
 

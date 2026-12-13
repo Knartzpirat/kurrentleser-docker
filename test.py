@@ -1,8 +1,8 @@
-"""Ende-zu-Ende-Test ohne Kosten: Server wie im Container, OmniRoute und PC-Helfer als Attrappen.
+"""Ende-zu-Ende-Test ohne Kosten: Server wie im Container, echter PC-Helfer (aus dem Download), OmniRoute und GPU als Attrappen.
 
 python test.py   (braucht requests und pillow)
 """
-import json, os, subprocess, sys, tempfile, threading, time
+import io, json, os, subprocess, sys, tempfile, threading, time, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -11,7 +11,14 @@ from PIL import Image, ImageDraw
 
 HIER = Path(__file__).parent
 PASSWORT = "test-passwort-123"
-helfer_an = False
+STUB = """from pathlib import Path
+def lies(bild, welches):
+    if (Path(__file__).parent / "kaputt").exists():
+        raise RuntimeError("GPU weg")
+    return ["Anna Meyer"]
+def vram():
+    return 1
+"""
 
 
 class Attrappe(BaseHTTPRequestHandler):
@@ -25,13 +32,8 @@ class Attrappe(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(roh)
 
-    def do_GET(self):  # Helfer: /ping
-        self.antwort(200 if helfer_an else 503, {})
-
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
-        if self.path.startswith("/lies"):
-            return self.antwort(200, {"zeilen": ["Anna Meyer"], "vram": 1})
         time.sleep(1)  # so lange "denkt" das Modell
         inhalt = {"eintraege": [{"text": "Anna Meyer", "personen": [{"name": "Anna Meyer", "rolle": "x"}]}]}
         self.antwort(200, {"choices": [{"message": {"content": json.dumps(inhalt)}}], "usage": {}})
@@ -48,7 +50,7 @@ def scan(pfad, falz, farbe):
 
 
 def main():
-    global helfer_an
+    helfer = None
     attrappe = ThreadingHTTPServer(("127.0.0.1", 0), Attrappe)
     threading.Thread(target=attrappe.serve_forever, daemon=True).start()
     fake = f"http://127.0.0.1:{attrappe.server_port}"
@@ -61,7 +63,7 @@ def main():
         port = 18377
         env = {**os.environ, "KL_BIND": "127.0.0.1", "KL_PORT": str(port), "KL_PASSWORT": PASSWORT, "KL_PARALLEL": "3",
                "KL_DATEN": str(t / "config"), "KL_QUELLE": str(t / "scans"), "KL_AUSGABE": str(t / "aus"),
-               "OMNIROUTE_URL": fake, "OMNIROUTE_API_KEY": "x", "LOKAL_URL": fake}
+               "OMNIROUTE_URL": fake, "OMNIROUTE_API_KEY": "x"}
         server = subprocess.Popen([sys.executable, str(HIER / "app" / "gui.py")], env=env)
         basis, auth = f"http://127.0.0.1:{port}", ("egal", PASSWORT)
         hole = lambda p, **kw: requests.get(basis + p, auth=auth, timeout=20, **kw)
@@ -113,19 +115,40 @@ def main():
             assert hole("/datei", params={"art": "pdf", "buch": anderes}).content.startswith(b"%PDF")
             assert hole("/datei", params={"art": "pdf", "buch": "../.."}).status_code == 400
 
-            # PC-Helfer aus: Cloud liest als Zweiter
-            scan(t / "scans" / gpu_buch / "Bild_1.jpg", falz=True, farbe=100)
-            hole("/buecher")
-            assert sende("/start", {"buecher": [gpu_buch], "gratis": True}).ok
-            assert warte()["text"] == "Fertig"
-            assert not any(m.startswith("trocr/") for m in modelle(gpu_buch, "Bild_1_l"))
-            # PC-Helfer an: er liest als Zweiter
-            helfer_an = True
-            scan(t / "scans" / gpu_buch / "Bild_2.jpg", falz=True, farbe=200)
-            hole("/buecher")
-            assert sende("/start", {"buecher": [gpu_buch], "gratis": True}).ok
-            assert warte()["text"] == "Fertig"
-            assert modelle(gpu_buch, "Bild_2_l")[1] == "trocr/19", modelle(gpu_buch, "Bild_2_l")
+            def lauf_mit(nummer, farbe):
+                scan(t / "scans" / gpu_buch / f"Bild_{nummer}.jpg", falz=True, farbe=farbe)
+                hole("/buecher")
+                assert sende("/start", {"buecher": [gpu_buch], "gratis": True}).ok
+                s = warte()
+                assert s["text"] == "Fertig", s
+                return modelle(gpu_buch, f"Bild_{nummer}_l")
+
+            # ohne PC-Helfer liest die Cloud als Zweiter
+            assert not hole("/status").json()["helfer"]
+            assert not any(m.startswith("trocr/") for m in lauf_mit(1, 100))
+
+            # Download: nur mit Anmeldung, nur mit sauberer Adresse, Helfer-Zugang nur mit Token
+            assert requests.get(basis + "/helfer.zip", params={"adresse": basis}, timeout=20).status_code == 401
+            assert hole("/helfer.zip", params={"adresse": 'http://x" & calc'}).status_code == 400
+            assert requests.get(basis + "/helfer/ping", headers={"X-Token": "falsch"}, timeout=20).status_code == 403
+            assert requests.get(basis + "/helfer/auftrag", auth=auth, timeout=20).status_code == 403
+            z = zipfile.ZipFile(io.BytesIO(hole("/helfer.zip", params={"adresse": basis}).content))
+            assert {"helfer.py", "lokal.py", "requirements.txt", "installieren.bat", "installieren.ps1",
+                    "deinstallieren.bat", "verbindung.json"} <= set(z.namelist()), z.namelist()
+            assert b"\r\n" in z.read("installieren.bat")
+            z.extractall(t / "helfer")
+            (t / "helfer" / "lokal.py").write_text(STUB, encoding="utf-8")
+
+            # der heruntergeladene Helfer verbindet sich selbst und liest mit
+            helfer = subprocess.Popen([sys.executable, str(t / "helfer" / "helfer.py")])
+            for _ in range(100):
+                if hole("/status").json()["helfer"]:
+                    break
+                time.sleep(0.2)
+            assert lauf_mit(2, 200)[1] == "trocr/19"
+            # Grafikkarte faellt aus: die Cloud springt ein
+            (t / "helfer" / "kaputt").write_text("")
+            assert not lauf_mit(4, 250)[1].startswith("trocr/")
 
             # taeglicher Lauf: faellig setzen und den Planer arbeiten lassen
             assert sende("/plan", {"an": True, "zeit": "25:00", "buecher": [gpu_buch]}).status_code == 400
@@ -159,6 +182,9 @@ def main():
             assert r.returncode != 0 and "KL_PASSWORT" in r.stderr
             print(f"ok (paralleler Lauf: {dauer:.1f} s statt 22 s nacheinander)")
         finally:
+            if helfer:
+                helfer.terminate()
+                helfer.wait()
             server.terminate()
             server.wait()
 

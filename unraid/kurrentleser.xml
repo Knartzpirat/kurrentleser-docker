@@ -16,7 +16,5 @@
   <Config Name="Scans" Target="/data/scans" Default="/mnt/user/kurrentleser/scans" Mode="ro" Description="Ordner mit den Scans (nur lesen)" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/kurrentleser/scans</Config>
   <Config Name="Ergebnisse" Target="/data/ausgewertet" Default="/mnt/user/kurrentleser/ausgewertet" Mode="rw" Description="Abschriften, PDF, Listen" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/kurrentleser/ausgewertet</Config>
   <Config Name="Einstellungen" Target="/config" Default="/mnt/user/appdata/kurrentleser" Mode="rw" Description="Zeitplan und Verbrauch" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/kurrentleser</Config>
-  <Config Name="PC-Helfer Adresse" Target="LOKAL_URL" Default="" Mode="" Description="Leer lassen = Cloud liest als Zweiter. Sonst http://PC-IP:8378" Type="Variable" Display="always" Required="false" Mask="false"/>
-  <Config Name="PC-Helfer Token" Target="LOKAL_TOKEN" Default="" Mode="" Description="Inhalt von pc-helfer/token.txt" Type="Variable" Display="always" Required="false" Mask="true"/>
   <Config Name="Seiten gleichzeitig" Target="KL_PARALLEL" Default="3" Mode="" Description="Bei haeufigen Limits 1 oder 2" Type="Variable" Display="advanced" Required="false" Mask="false">3</Config>
 </Container>

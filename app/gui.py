@@ -1,5 +1,5 @@
 """Oberflaeche im Browser. Im Container: python gui.py, erreichbar auf Port 8377 (Anmeldung mit KL_PASSWORT)."""
-import base64, difflib, hmac, json, os, re, shutil, sys, threading, time
+import base64, difflib, hmac, io, json, os, queue, re, secrets, shutil, sys, threading, time, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,6 +24,60 @@ class Abbruch(Exception):
     pass
 
 
+# PC-Helfer: der PC holt sich Auftraege ab. So braucht der Server weder seine Adresse noch eine Firewall-Freigabe.
+warteschlange, offen = queue.Queue(), {}
+helfer_zuletzt = 0.0
+HELFER_FRIST = 30  # ohne Lebenszeichen gilt der PC als aus
+
+
+def helfer_da():
+    return time.time() - helfer_zuletzt < HELFER_FRIST
+
+
+def helfer_lies(bild, welches):
+    auftrag = {"bild": bild, "welches": welches, "fertig": threading.Event(), "ergebnis": {}}
+    nr = secrets.token_hex(8)
+    offen[nr] = auftrag
+    warteschlange.put(nr)
+    try:
+        ende = time.time() + 900
+        while not auftrag["fertig"].wait(2):
+            if not helfer_da() or time.time() > ende:
+                raise ValueError("PC-Helfer antwortet nicht mehr")
+        e = auftrag["ergebnis"]
+        if "fehler" in e:
+            raise ValueError("PC-Helfer: " + str(e["fehler"])[:200])
+        return [str(z) for z in e["zeilen"]], int(e.get("vram", 0))
+    finally:
+        offen.pop(nr, None)
+
+
+def helfer_token():
+    f = kb.DATEN / "helfer_token"
+    if not f.exists():
+        f.write_text(secrets.token_urlsafe(24), encoding="ascii")
+        f.chmod(0o600)
+    return f.read_text(encoding="ascii").strip()
+
+
+def helfer_paket(adresse):
+    """ZIP fuer den PC: Programm, Installer und die fertige Verbindung zu diesem Server."""
+    if not re.fullmatch(r"https?://[A-Za-z0-9.\-_]+(:\d{1,5})?", adresse):
+        raise ValueError("Adresse bitte als http://name:8377 angeben")
+    ordner = kb.HIER / "helfer" if (kb.HIER / "helfer").is_dir() else kb.HIER.parent / "pc-helfer"
+    puffer = io.BytesIO()
+    with zipfile.ZipFile(puffer, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(ordner.iterdir()):
+            if f.suffix not in (".py", ".txt", ".bat", ".ps1") or not f.is_file():
+                continue
+            inhalt = f.read_bytes()
+            if f.suffix in (".bat", ".ps1"):
+                inhalt = inhalt.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            z.writestr(f.name, inhalt)
+        z.writestr("verbindung.json", json.dumps({"server": adresse, "token": helfer_token()}))
+    return puffer.getvalue()
+
+
 def melde(schritt, text, buch, seite, bild):
     global vorschau
     if stopp.is_set():
@@ -37,6 +91,7 @@ def log(text):
 
 
 kb.melde = melde
+kb.gpu_da, kb.gpu_lies = helfer_da, helfer_lies
 
 
 def buecher():
@@ -220,13 +275,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def antwort(self, inhalt, typ="application/json", code=200, datei=None):
+    def antwort(self, inhalt, typ="application/json", code=200, datei=None, kopf=None):
         if typ == "application/json":
             inhalt = json.dumps(inhalt, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", typ)
         self.send_header("Content-Length", str(len(inhalt)))
         self.send_header("Cache-Control", "no-store")
+        for name, wert in (kopf or {}).items():
+            self.send_header(name, wert)
         if datei:
             self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(datei))
         self.end_headers()
@@ -254,6 +311,39 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         return False
 
+    def helfer(self):
+        """Anfragen des PC-Helfers, angemeldet mit seinem eigenen Token statt mit dem Passwort."""
+        global helfer_zuletzt
+        if not hmac.compare_digest(self.headers.get("X-Token", "").encode(), helfer_token().encode()):
+            time.sleep(1)
+            return self.antwort({}, code=403)
+        helfer_zuletzt = time.time()
+        u = urlparse(self.path)
+        if self.command == "GET" and u.path == "/helfer/ping":
+            return self.antwort({})
+        if self.command == "GET" and u.path == "/helfer/auftrag":
+            try:
+                nr = warteschlange.get(timeout=20)
+                while nr not in offen:  # inzwischen aufgegeben
+                    nr = warteschlange.get_nowait()
+            except queue.Empty:
+                return self.antwort(b"", "image/jpeg", code=204)
+            a = offen.get(nr)
+            if not a:
+                return self.antwort(b"", "image/jpeg", code=204)
+            return self.antwort(a["bild"], "image/jpeg", kopf={"X-Auftrag": nr, "X-Welches": a["welches"]})
+        if self.command == "POST" and u.path == "/helfer/ergebnis":
+            laenge = int(self.headers.get("Content-Length", 0))
+            a = offen.get(parse_qs(u.query).get("nr", [""])[0])
+            if not 0 < laenge <= 2_000_000:
+                return self.antwort({}, code=400)
+            e = json.loads(self.rfile.read(laenge))
+            if a and isinstance(e, dict) and ("fehler" in e or isinstance(e.get("zeilen"), list)):
+                a["ergebnis"] = e
+                a["fertig"].set()
+            return self.antwort({})
+        return self.antwort({}, code=404)
+
     def ziel(self, q):
         buch, name = q.get("buch", ""), q.get("seite", "")
         if buch not in buecher() or name not in seitennamen(buch):
@@ -261,6 +351,8 @@ class Handler(BaseHTTPRequestHandler):
         return buch, name
 
     def do_GET(self):
+        if self.path.startswith("/helfer/"):
+            return self.helfer()
         if not self.erlaubt():
             return
         u = urlparse(self.path)
@@ -269,7 +361,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/":
                 self.antwort((kb.HIER / "gui.html").read_bytes(), "text/html; charset=utf-8")
             elif u.path == "/status":
-                self.antwort({**status, "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT})
+                self.antwort({**status, "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT, "helfer": helfer_da()})
             elif u.path == "/plan":
                 self.antwort({**plan(), "fest": kb.FEST})
             elif u.path == "/buecher":
@@ -283,6 +375,8 @@ class Handler(BaseHTTPRequestHandler):
                 name, typ = DOWNLOADS[q["art"]]
                 self.antwort((kb.AUS / q["buch"] / "_gesamt" / name).read_bytes(), typ,
                              datei=f"{Path(q['buch']).name} - {name}")
+            elif u.path == "/helfer.zip":
+                self.antwort(helfer_paket(q.get("adresse", "").rstrip("/")), "application/zip", datei="kurrentleser-helfer.zip")
             elif u.path == "/vorschau":
                 self.antwort(vorschau, "image/jpeg")
             elif u.path == "/seiten":
@@ -315,6 +409,8 @@ class Handler(BaseHTTPRequestHandler):
             self.antwort({"fehler": str(e)}, code=400)
 
     def do_POST(self):
+        if self.path.startswith("/helfer/"):
+            return self.helfer()
         # Der eigene Header zwingt fremde Webseiten in eine Vorabfrage, die hier scheitert.
         if not self.erlaubt():
             return

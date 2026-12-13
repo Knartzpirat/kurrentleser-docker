@@ -65,6 +65,15 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--bg)}
       <button id="planspeichern">Plan speichern</button></div>
     <small id="planinfo" role="status"></small>
   </section>
+  <section>
+    <h2>PC-Helfer</h2>
+    <div id="helferstand" role="status">…</div>
+    <small>Ein PC mit NVIDIA-Karte liest als zweiter Leser mit, solange er an ist.</small>
+    <label for="helferadresse"><small>Unter dieser Adresse erreicht der PC den Kurrentleser (im Heimnetz die IP nehmen, nicht die Cloudflare-Domain)</small></label>
+    <input type="text" id="helferadresse">
+    <div class="zeile"><button id="helferladen">PC-Helfer herunterladen</button></div>
+    <small>ZIP entpacken und <b>installieren.bat</b> doppelklicken. Die Datei enthält deinen Verbindungsschlüssel, nicht weitergeben.</small>
+  </section>
   <section id="ordnerblock">
     <h2><label for="quelle">Ordner</label></h2>
     <label for="quelle"><small>Quelle: Ordner mit den Scans, darin beliebig tief verschachtelt</small></label>
@@ -209,6 +218,7 @@ async function takt(){
   try{
     const s=await hole("/status");
     $("text").textContent=s.text;
+    $("helferstand").textContent=s.helfer?"✓ Ein PC ist verbunden":"Kein PC verbunden, die Cloud liest als Zweiter";
     [...$("schritte").children].forEach((li,i)=>li.classList.toggle("an",s.laeuft&&i===s.schritt-1));
     $("gesamt").max=s.gesamt||1;$("gesamt").value=s.fertig;
     $("wo").textContent=s.buch?s.buch+" / "+s.seite+" · "+s.fertig+" von "+s.gesamt+" Scans":"";
@@ -244,6 +254,8 @@ $("planspeichern").onclick=async()=>{
   if(!b.length) b=(await hole("/plan")).buecher;
   if(await sende("/plan",{an:$("planan").checked,zeit:$("planzeit").value,gratis:$("plangratis").checked,buecher:b}))ladePlan();
 };
+$("helferadresse").value=location.origin;
+$("helferladen").onclick=()=>{location.href="/helfer.zip?adresse="+encodeURIComponent($("helferadresse").value.trim())};
 ladePlan();
 $("gesamtneu").onclick=()=>sende("/gesamt");
 $("profilsetzen").onclick=async()=>{if(await sende("/profil",{buecher:[...document.querySelectorAll("#buecher input:checked")].map(i=>i.value),profil:$("profil").value}))ladeBuecher()};
