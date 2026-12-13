@@ -578,6 +578,26 @@ def klartext(d):
     return "\n\n".join(f"{e.get('nr', '')} {e.get('text', '')}".strip() for e in d["eintraege"])
 
 
+def unterschiede(a, b):
+    """Zwei Lesungen wortweise: [[1. Leser, None]] wo sie gleich sind, sonst [1. Leser, 2. Leser]; Satzzeichen und
+    Gross/klein zaehlen nicht."""
+    def woerter(text):
+        liste = []  # [Text mit Leerraum danach, Vergleichsform]
+        for t in re.findall(r"\S+\s*", re.sub(r"[¬=-][ \t]*\n\s*", "", text)):
+            form = re.sub(r"[\W_]+", "", t.lower())
+            if form or not liste:
+                liste.append([t, form])
+            else:
+                liste[-1][0] += t
+        return liste
+    x, y = woerter(a), woerter(b)
+    teile_ = []
+    for art, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [w[1] for w in x], [w[1] for w in y], autojunk=False).get_opcodes():
+        eins = "".join(w[0] for w in x[i1:i2])
+        teile_.append([eins, None if art == "equal" else "".join(w[0] for w in y[j1:j2]).strip()])
+    return teile_
+
+
 def aehnlich(a, b):
     n = lambda s: " ".join(re.sub(r"[¬=-][ \t]*\n", "", s).lower().split())
     return difflib.SequenceMatcher(None, n(a), n(b), autojunk=False).ratio()
@@ -1338,6 +1358,8 @@ def selbsttest():
     AUS, BUECHER = alt
     register.selbsttest()
     protokolliere = echt_protokoll
+    u = unterschiede("Anna Meyer, getauft\nden 3 May", "anna Meier getauft den 3 May 1801")
+    assert [(a.strip(), b) for a, b in u] == [("Anna", None), ("Meyer,", "Meier"), ("getauft\nden 3 May", None), ("", "1801")], u
     print("ok")
 
 

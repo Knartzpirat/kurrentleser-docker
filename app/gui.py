@@ -349,13 +349,6 @@ def autoren(maschine, verlauf):
 
 def lesungen(buch, name):
     """Was jeder Leser fuer sich zurueckgegeben hat."""
-    for f in sorted((kb.AUS / buch / "roh").glob(f"{name}.*.json")):
-        d = json.loads(f.read_text(encoding="utf-8"))
-        yield {"modell": d.get("modell", "?"), "text": kb.klartext(d)}
-
-
-def lesungen(buch, name):
-    """Was jeder Leser fuer sich zurueckgegeben hat."""
     return [{"modell": d.get("modell", "?"), "text": kb.klartext(d)}
             for d in map(lies, sorted((kb.AUS / buch / "roh").glob(f"{name}.*.json"))) if d and "eintraege" in d]
 
@@ -372,9 +365,11 @@ def _seite(buch, name):
                             "unsicher": [u for e in d["eintraege"] for u in e.get("unsicher") or [] if isinstance(u, str)]}
     diff = list(difflib.ndiff(kb.klartext(alt).split(), kb.klartext(neu).split())) if alt and neu else []
     verlauf = korrektur_verlauf(buch, name) if alt and alt.get("korrigiert") else []
-    return {"fassung": len(korrektur_verlauf(buch, name)), "autoren": autoren(kb.klartext(alt), verlauf) if verlauf else [],
+    gelesen = lesungen(buch, name)
+    return {"unterschiede": kb.unterschiede(gelesen[0]["text"], gelesen[1]["text"]) if len(gelesen) > 1 else [],
+            "fassung": len(korrektur_verlauf(buch, name)), "autoren": autoren(kb.klartext(alt), verlauf) if verlauf else [],
             "stand": [{"wer": s["wer"], "wann": s["wann"]} for s in verlauf[-1:]],
-            "lesungen": lesungen(buch, name), "korrektur": alt and alt.get("korrigiert"), "alt": teil(alt), "neu": teil(neu), "diff": [t for t in diff if t[0] != "?"]}
+            "lesungen": gelesen, "korrektur": alt and alt.get("korrigiert"), "alt": teil(alt), "neu": teil(neu), "diff": [t for t in diff if t[0] != "?"]}
 
 
 def plan():

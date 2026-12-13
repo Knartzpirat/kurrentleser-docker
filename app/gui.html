@@ -145,6 +145,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;overflow:auto}
 #spiegel{overflow:hidden;color:transparent;border-color:transparent}
 #spiegel mark{color:transparent;padding:0;box-shadow:0 0 0 2px var(--gelb)}
 mark{background:var(--gelb);color:inherit;border-radius:3px;padding:0 2px}
+.zweit{color:var(--akz);font-weight:600}
+button.marke{cursor:pointer;min-height:0;border:1px solid currentColor}
 .hand{text-decoration:underline 2px;text-decoration-color:var(--akz);text-underline-offset:4px}
 del{background:#d9534f40}ins{background:#3fa34d50;text-decoration:none}
 table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--rand);padding:5px 8px;text-align:left;overflow-wrap:anywhere}
@@ -1096,7 +1098,25 @@ function zeigeAutoren(text,autoren){
     else ziel.append(t);
   }
 }
-let aktuell="";
+let aktuell="", mitUnterschieden=false;
+// die 1. Lesung; wo der 2. Leser anderes las, steht es gelb (1.) und blau in Klammern (2.) da
+function zeigeUnterschiede(d){
+  const ziel=$("abschrift");ziel.replaceChildren();
+  for(const [eins,zwei] of d.unterschiede){
+    if(zwei===null){ziel.append(eins);continue}
+    const wort=eins.trimEnd();
+    if(wort) el("mark",wort,ziel);
+    const anderes=el("span",undefined,ziel);anderes.className="zweit";
+    const worte=zwei.split(/\s+/).filter(x=>x);
+    anderes.textContent=(wort?" ":"")+"⟨"+(!worte.length?"fehlt":worte.length>12?"+ "+zahl(worte.length)+" Wörter":worte.join(" "))+"⟩";
+    if(worte.length>12) anderes.title=zwei;
+    ziel.append(eins.slice(wort.length)||" ");
+  }
+  const wer=d.lesungen.slice(0,2).map(l=>anzeige(l.modell));
+  $("herkunft").hidden=false;
+  $("herkunft").textContent="Gelb: 1. Leser ("+wer[0]+"). ⟨blau⟩: so las es der 2. Leser ("+wer[1]+")."
+    +(aktuell!==d.lesungen[0].text?" Der gespeicherte Text weicht von der 1. Lesung ab.":"");
+}
 async function zeigeSeite(){
   const ziel=q(), d=await hole("/seite?"+ziel), f=d.neu||d.alt;
   if(ziel!==q()) return;  // inzwischen weitergeblaettert
@@ -1115,7 +1135,12 @@ async function zeigeSeite(){
   const g=i[j]?.gleich, k=f.kennzahlen, offen=k["unsichere Woerter"]+k["unlesbar [?]"];
   if(j>=0) chip(zahl(j+1)+" von "+zahl(i.length),"");
   if(d.neu) chip("neue Fassung wartet","warn");
-  if(g!=null) chip(Math.round(g*100)+" % einig",g<0.85?"warn":"gut");
+  const vergleichbar=!d.neu&&d.unterschiede.some(t=>t[1]!==null);
+  if(vergleichbar){
+    const b=el("button",(g!=null?Math.round(g*100)+" % einig · ":"")+(mitUnterschieden?"Text zeigen":"Unterschiede zeigen"),$("stand"));
+    b.type="button";b.id="abwknopf";b.className="marke "+(g!=null&&g<0.85?"warn":"gut");b.setAttribute("aria-pressed",mitUnterschieden);
+    b.onclick=async()=>{mitUnterschieden=!mitUnterschieden;await zeigeSeite();$("abwknopf")?.focus()};
+  }else if(g!=null) chip(Math.round(g*100)+" % einig",g<0.85?"warn":"gut");
   if(offen) chip(zahl(offen)+" unsicher","warn");
   if(f.warnungen.length) chip(zahl(f.warnungen.length)+(f.warnungen.length===1?" Warnung":" Warnungen"),"warn");
   aktuell=d.korrektur||d.alt?.text||"";
@@ -1130,6 +1155,7 @@ async function zeigeSeite(){
     const s=d.stand[0],namen=[...new Set(d.autoren.filter(x=>x))];
     $("herkunft").textContent=(namen.length?"Unterstrichen: von Hand geändert ("+namen.join(", ")+"). ":"Von Hand geprüft. ")+"Zuletzt gespeichert von "+s.wer+(s.wann?" am "+s.wann:"")+".";
   }
+  if(vergleichbar&&mitUnterschieden) zeigeUnterschiede(d);
   const zu=el("button","Schließen",v);zu.className="klein zu";zu.onclick=()=>klappe(false);
   const t=el("table",undefined,v), kopf=el("tr",undefined,el("thead",undefined,t));
   el("th","",kopf);if(d.alt)el("th",d.neu?"Bisher":"Stand",kopf);if(d.neu)el("th","Neu",kopf);
