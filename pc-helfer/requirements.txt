@@ -1,0 +1,9 @@
+# GPU (CUDA 12.6); Installation siehe README.md
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.7.1+cu126
+torchvision==0.22.1+cu126
+transformers==5.27.1
+kraken==6.0.0
+numpy==2.0.2
+requests
+pillow

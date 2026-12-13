@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kurrentleser</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f4ef;--fl:#fff;--tx:#23211d;--leise:#6d685e;--rand:#ddd8cc;--akz:#7a4b23;--gelb:#ffe98a}
+@media(prefers-color-scheme:dark){:root{--bg:#171613;--fl:#22201c;--tx:#ece8df;--leise:#a39d90;--rand:#3a372f;--akz:#d79a63;--gelb:#6b5600}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,sans-serif}
+header{padding:14px 24px;border-bottom:1px solid var(--rand);display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
+h1{font:600 22px Georgia,serif;margin:0}h2{font-size:15px;margin:0 0 10px}
+main{display:grid;grid-template-columns:minmax(300px,380px) 1fr;gap:16px;padding:16px 24px}
+@media(max-width:850px){main{grid-template-columns:1fr}}
+section{background:var(--fl);border:1px solid var(--rand);border-radius:10px;padding:16px;margin-bottom:16px;min-width:0}
+button{font:inherit;padding:7px 14px;border-radius:7px;border:1px solid var(--rand);background:var(--fl);color:var(--tx);cursor:pointer}
+button.haupt{background:var(--akz);border-color:var(--akz);color:var(--bg);font-weight:600}
+button:disabled{opacity:.45;cursor:default}
+select{font:inherit;padding:5px;border:1px solid var(--rand);border-radius:7px;background:var(--bg);color:var(--tx)}
+input[type=text]{font:inherit;width:100%;padding:6px 8px;border:1px solid var(--rand);border-radius:7px;background:var(--bg);color:var(--tx)}
+.buch{display:grid;grid-template-columns:auto 1fr auto;gap:4px 8px;padding:8px 0;border-top:1px solid var(--rand);align-items:center}
+.buch progress{grid-column:2/4;width:100%;height:6px;accent-color:var(--akz)}
+.buch button{border:0;padding:0;background:none;text-align:left;text-decoration:underline dotted}
+small,.leise{color:var(--leise)}
+.zeile{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.schritte{display:flex;gap:4px;flex-wrap:wrap;list-style:none;padding:0;margin:8px 0}
+.schritte li{padding:3px 10px;border-radius:20px;border:1px solid var(--rand);color:var(--leise);font-size:13px}
+.schritte li.an{background:var(--akz);border-color:var(--akz);color:var(--bg)}
+.zwei{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+img{max-width:100%;border-radius:6px;border:1px solid var(--rand)}
+#vorschau{max-height:420px}
+pre{white-space:pre-wrap;font:14px/1.55 Georgia,serif;margin:0;max-height:70vh;overflow:auto}
+mark{background:var(--gelb);color:inherit}
+del{background:#d9534f40}ins{background:#3fa34d50;text-decoration:none}
+textarea{width:100%;height:70vh;font:14px/1.55 Georgia,serif;padding:8px;background:var(--bg);color:var(--tx);border:1px solid var(--akz);border-radius:7px}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--rand);padding:4px 8px;text-align:left}
+tbody tr{cursor:pointer}tbody tr:hover{background:var(--bg)}
+.tab{max-height:300px;overflow:auto}
+</style>
+</head>
+<body>
+<header><h1>Kurrentleser</h1><span id="verbrauch" class="leise"></span></header>
+<main>
+<div>
+  <section>
+    <h2>Bücher</h2>
+    <div id="buecher"></div>
+    <div class="zeile"><label for="profil"><small>Profil der angekreuzten Bücher</small></label>
+      <select id="profil"><option value="kirchenbuch">Kirchenbuch (Einträge, Datumsprüfung)</option><option value="freitext">Freitext (beliebiges Dokument)</option></select>
+      <button id="profilsetzen">Setzen</button></div>
+    <div class="zeile"><label><input type="checkbox" id="gratis" checked> Nur kostenloses Tageskontingent</label></div>
+    <small>Gratis, solange im Google-Projekt keine Abrechnung aktiv ist. Ohne Haken geht es nach dem Gratiskontingent mit dem Copilot-Abo und zuletzt mit dem Claude-Abo weiter.</small>
+    <div class="zeile">
+      <button class="haupt" id="start">Ausgewählte verarbeiten</button>
+      <button id="stopp">Anhalten</button>
+      <button id="gesamtneu">Gesamtdateien neu erstellen</button>
+    </div>
+  </section>
+  <section>
+    <h2>Täglicher Lauf</h2>
+    <label><input type="checkbox" id="planan"> Jeden Tag die angekreuzten Bücher verarbeiten</label>
+    <div class="zeile"><label for="planzeit">Uhrzeit</label><input type="time" id="planzeit">
+      <label><input type="checkbox" id="plangratis" checked> Nur kostenlos</label>
+      <button id="planspeichern">Plan speichern</button></div>
+    <small id="planinfo" role="status"></small>
+  </section>
+  <section id="ordnerblock">
+    <h2><label for="quelle">Ordner</label></h2>
+    <label for="quelle"><small>Quelle: Ordner mit den Scans, darin beliebig tief verschachtelt</small></label>
+    <input type="text" id="quelle">
+    <label for="ausgabe"><small>Ausgabe: spiegelt die Ordner der Quelle, Verschiebungen in der Quelle zieht sie mit</small></label>
+    <input type="text" id="ausgabe">
+    <div class="zeile"><button id="setzen">Übernehmen</button></div>
+    <div id="hinweise" role="status"></div>
+  </section>
+  <section id="nutzung" hidden>
+    <h2>Verbrauch heute</h2>
+    <table><tbody id="nutzwerte"></tbody></table>
+    <small>Zählt die Antworten dieses Werkzeugs. Das Kontingent beim Anbieter kann durch andere Nutzung schon weiter sein.
+    Tokens stehen nur da, wo OmniRoute sie meldet. Gratislimit: ungefähr, je Modell.</small>
+  </section>
+  <section id="messung" hidden>
+    <h2>Nähe zu deinen Korrekturen</h2>
+    <table><tbody id="messwerte"></tbody></table>
+    <small>Zeichenvergleich. Aussagekräftig erst ab etwa 20 Seiten aus mehreren Büchern.</small>
+  </section>
+</div>
+<div style="min-width:0">
+  <section>
+    <h2>Gerade in Arbeit</h2>
+    <div id="text" aria-live="polite">Bereit</div>
+    <ol class="schritte" id="schritte"><li>Vorbereiten</li><li>1. Lesung</li><li>2. Lesung</li><li>Schiedsrichter</li><li>Prüfen und speichern</li></ol>
+    <progress id="gesamt" value="0" max="1" style="width:100%"></progress>
+    <small id="wo"></small>
+    <div class="zeile"><img id="vorschau" alt="Vorschau der Seite in Arbeit" hidden></div>
+    <pre id="log" class="leise" style="max-height:120px"></pre>
+  </section>
+  <section id="liste" hidden>
+    <h2 id="listentitel"></h2>
+    <p id="downloads"></p>
+    <div class="tab"><table><thead><tr><th>Seite</th><th>Bestätigt</th><th>Warnungen</th></tr></thead><tbody id="seiten"></tbody></table></div>
+  </section>
+  <section id="detail" hidden>
+    <h2 id="detailtitel"></h2>
+    <div class="zeile" style="margin:0 0 12px">
+      <button id="neu">Neu scannen und vergleichen</button>
+      <button id="pdf">PDF öffnen</button>
+      <button id="korr">Korrigieren</button>
+      <button id="speichern" class="haupt" hidden>Korrektur speichern</button>
+      <button id="abbrechen" hidden>Abbrechen</button>
+      <button id="nehmen" class="haupt" hidden>Neue Fassung behalten</button>
+      <button id="verwerfen" hidden>Alte Fassung behalten</button>
+    </div>
+    <div id="vergleich"></div>
+    <div class="zwei"><div><img id="scan" alt="Originalscan"></div><div><pre id="abschrift"></pre><textarea id="editor" aria-label="Abschrift korrigieren" spellcheck="false" hidden></textarea></div></div>
+  </section>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let buch="", seite="", lief=false, bildstand="";
+// Modelltext ist fremder Inhalt: nur ueber textContent einsetzen.
+const el=(tag,text,eltern)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(eltern)eltern.appendChild(e);return e};
+const hole=async u=>(await fetch(u)).json();
+async function sende(u,daten){
+  const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json","X-KB":"1"},body:JSON.stringify(daten||{})});
+  if(!r.ok) alert((await r.json()).fehler||"Fehler "+r.status);
+  return r.ok;
+}
+let ungespeichert=false;
+function bearbeiten(an){
+  $("editor").hidden=$("speichern").hidden=$("abbrechen").hidden=!an;
+  $("abschrift").hidden=$("korr").hidden=an;
+  if(!an) ungespeichert=false;
+}
+const verwerfenOk=()=>!ungespeichert||confirm("Nicht gespeicherte Korrektur verwerfen?");
+const q=()=>"buch="+encodeURIComponent(buch)+"&seite="+encodeURIComponent(seite);
+
+async function ladeBuecher(){
+  const d=await hole("/buecher");
+  if(document.activeElement!==$("quelle")) $("quelle").value=d.quelle;
+  if(document.activeElement!==$("ausgabe")) $("ausgabe").value=d.ausgabe;
+  $("hinweise").replaceChildren();
+  for(const t of [...d.hinweise,...d.ereignisse]) el("small",t,$("hinweise")).style.display="block";
+  const gewaehlt=new Set([...document.querySelectorAll("#buecher input:checked")].map(i=>i.value));
+  $("buecher").replaceChildren();
+  for(const b of d.buecher){
+    const z=el("div",undefined,$("buecher"));z.className="buch";
+    const h=el("input",undefined,z);h.type="checkbox";h.value=b.name;h.checked=gewaehlt.has(b.name);h.setAttribute("aria-label",b.name);
+    const n=el("button",b.name,z);n.onclick=()=>zeigeBuch(b.name);
+    el("small",(b.profil==="freitext"?"Freitext · ":"")+(b.fehler?"⚠ "+b.fehler+" nicht gelesen · ":"")+(b.fertig===0?"neu":b.fertig>=b.gesamt?"✓ fertig":b.fertig+"/"+b.gesamt),z);
+    const p=el("progress",undefined,z);p.max=b.gesamt||1;p.value=b.fertig;
+  }
+}
+async function zeigeBuch(name){
+  buch=name;
+  const l=await hole("/seiten?buch="+encodeURIComponent(name));
+  $("liste").hidden=false;$("listentitel").textContent=name+" ("+l.filter(s=>!s.fehler).length+" Seiten verarbeitet"+(l.some(s=>s.fehler)?", "+l.filter(s=>s.fehler).length+" nicht gelesen":"")+")";
+  $("seiten").replaceChildren();
+  $("downloads").replaceChildren();
+  for(const [art,titel] of [["pdf","Buch als PDF"],["text","Text"],["personen","Personenliste"]]){
+    const a=el("a",titel,$("downloads"));a.href="/datei?art="+art+"&buch="+encodeURIComponent(name);a.style.marginRight="16px";
+  }
+  for(const s of l){
+    const tr=el("tr",undefined,$("seiten"));
+    if(s.fehler){el("td","⚠ "+s.name,tr);const f=el("td","nicht gelesen: "+s.fehler,tr);f.colSpan=2;continue}
+    const b=el("button",s.name+(s.korrigiert?" ✓ korrigiert":"")+(s.neu?" (neue Fassung wartet)":""),el("td",undefined,tr));
+    el("td",s.gleich==null?"nur ein Leser":Math.round(s.gleich*100)+" %",tr);el("td",s.warnungen,tr);
+    tr.onclick=()=>{if(!verwerfenOk())return;bearbeiten(false);seite=s.name;zeigeSeite();$("detail").scrollIntoView()};
+  }
+}
+function markiert(text,unsicher){
+  const ziel=$("abschrift");ziel.replaceChildren();
+  const w=[...new Set(unsicher.concat("[?]"))].filter(x=>x).map(x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
+  text.split(new RegExp("("+w.join("|")+")")).forEach((t,i)=>i%2?el("mark",t,ziel):ziel.append(t));
+}
+let aktuell="";
+async function zeigeSeite(){
+  const d=await hole("/seite?"+q()), f=d.neu||d.alt;
+  $("detail").hidden=false;$("detailtitel").textContent=buch+" / "+seite;
+  $("scan").src="/scan?"+q();
+  $("nehmen").hidden=$("verwerfen").hidden=!d.neu;
+  const v=$("vergleich");v.replaceChildren();
+  if(!f) return;
+  aktuell=d.korrektur||d.alt?.text||"";
+  // waehrend ein Neu-Vorschlag offen ist, wird erst entschieden, dann korrigiert
+  if(!$("editor").hidden){} else $("korr").hidden=!d.alt||!!d.neu;
+  markiert(d.neu?d.neu.text:aktuell,d.neu?d.neu.unsicher:d.korrektur?[]:f.unsicher);
+  const t=el("table",undefined,v), kopf=el("tr",undefined,el("thead",undefined,t));
+  el("th","",kopf);if(d.alt)el("th",d.neu?"Bisher":"Stand",kopf);if(d.neu)el("th","Neu",kopf);
+  const tb=el("tbody",undefined,t);
+  for(const k of Object.keys(f.kennzahlen)){
+    const tr=el("tr",undefined,tb);el("td",k,tr);
+    if(d.alt)el("td",d.alt.kennzahlen[k],tr);if(d.neu)el("td",d.neu.kennzahlen[k],tr);
+  }
+  const m=el("tr",undefined,tb);el("td","Modelle",m);
+  if(d.alt)el("td",d.alt.modelle.join(", ")||"–",m);if(d.neu)el("td",d.neu.modelle.join(", "),m);
+  if(d.neu){
+    el("p","Mehr Felder heißt nicht richtiger: Vergleiche die Änderungen mit dem Scan. Grün ist neu, rot fällt weg.",v).className="leise";
+    const p=el("pre",undefined,v);p.style.maxHeight="240px";
+    for(const teil of d.diff){
+      const art=teil[0]==="+"?"ins":teil[0]==="-"?"del":"span";
+      el(art,teil.slice(2),p);p.append(" ");
+    }
+  }else for(const w of f.warnungen) el("div","⚠ "+w,v).className="leise";
+}
+async function takt(){
+  try{
+    const s=await hole("/status");
+    $("text").textContent=s.text;
+    [...$("schritte").children].forEach((li,i)=>li.classList.toggle("an",s.laeuft&&i===s.schritt-1));
+    $("gesamt").max=s.gesamt||1;$("gesamt").value=s.fertig;
+    $("wo").textContent=s.buch?s.buch+" / "+s.seite+" · "+s.fertig+" von "+s.gesamt+" Scans":"";
+    $("log").textContent=s.log.join("\n");
+    const v=Object.entries(s.verbrauch),k=x=>Math.round(x/1000)+"k";
+    const n=v.reduce((a,[,z])=>a+z.n,0),tok=v.reduce((a,[,z])=>a+(z.ein||0)+(z.aus||0),0);
+    $("verbrauch").textContent="Heute: "+n+" Antworten"+(tok?" · "+k(tok)+" Tokens":"")+" (neuer Tag ab 9 Uhr)";
+    $("nutzung").hidden=!v.length;$("nutzwerte").replaceChildren();
+    for(const [m,z] of v){const r=el("tr",undefined,$("nutzwerte"));
+      el("td",m,r);el("td",s.gratis.includes(m)?z.n+" / "+s.limit:String(z.n),r);
+      el("td",z.ein||z.aus?k(z.ein||0)+" ein · "+k(z.aus||0)+" aus":"–",r);
+      el("td",z.sek?(z.sek/z.n).toFixed(1)+" s je Antwort":"–",r);
+      el("td",z.vram?z.vram+" MB GPU":"",r)}
+    $("start").disabled=$("neu").disabled=$("setzen").disabled=$("gesamtneu").disabled=s.laeuft;$("stopp").disabled=!s.laeuft;
+    const stand=s.buch+s.seite+s.schritt;
+    if(s.laeuft&&s.schritt>1&&stand!==bildstand){bildstand=stand;$("vorschau").src="/vorschau?"+Date.now();$("vorschau").hidden=false}
+    if(lief!==s.laeuft||(s.laeuft&&stand!==takt.alt)){await ladeBuecher();if(lief&&!s.laeuft&&buch){await zeigeBuch(buch);if(seite&&$("editor").hidden)await zeigeSeite()}}
+    takt.alt=stand;lief=s.laeuft;
+  }catch(e){$("text").textContent="Keine Verbindung zum Programm"}
+  setTimeout(takt,1500);
+}
+$("start").onclick=()=>sende("/start",{buecher:[...document.querySelectorAll("#buecher input:checked")].map(i=>i.value),gratis:$("gratis").checked});
+$("stopp").onclick=()=>sende("/stopp");
+async function ladePlan(){
+  const p=await hole("/plan");
+  $("planan").checked=p.an;$("planzeit").value=p.zeit;$("plangratis").checked=p.gratis;
+  $("planinfo").textContent=p.an?"Aktiv um "+p.zeit+" Uhr: "+p.buecher.length+" Bücher":"Aus";
+  $("ordnerblock").hidden=p.fest;
+}
+$("planspeichern").onclick=async()=>{
+  // ohne neue Auswahl bleiben die bisher geplanten Buecher
+  let b=[...document.querySelectorAll("#buecher input:checked")].map(i=>i.value);
+  if(!b.length) b=(await hole("/plan")).buecher;
+  if(await sende("/plan",{an:$("planan").checked,zeit:$("planzeit").value,gratis:$("plangratis").checked,buecher:b}))ladePlan();
+};
+ladePlan();
+$("gesamtneu").onclick=()=>sende("/gesamt");
+$("profilsetzen").onclick=async()=>{if(await sende("/profil",{buecher:[...document.querySelectorAll("#buecher input:checked")].map(i=>i.value),profil:$("profil").value}))ladeBuecher()};
+$("setzen").onclick=async()=>{if(await sende("/quelle",{quelle:$("quelle").value,ausgabe:$("ausgabe").value})){$("liste").hidden=$("detail").hidden=true;ladeBuecher()}};
+$("neu").onclick=()=>sende("/neu",{buch,seite,gratis:$("gratis").checked});
+$("pdf").onclick=()=>open("/pdf?"+q());
+$("korr").onclick=()=>{$("editor").value=aktuell;bearbeiten(true);$("editor").focus()};
+$("editor").oninput=()=>{ungespeichert=true};
+$("abbrechen").onclick=()=>{if(verwerfenOk()){bearbeiten(false);zeigeSeite()}};
+$("speichern").onclick=async()=>{
+  if(!await sende("/korrektur",{buch,seite,text:$("editor").value})) return;
+  bearbeiten(false);await zeigeBuch(buch);await zeigeSeite();await ladeMessung();
+};
+addEventListener("beforeunload",e=>{if(ungespeichert)e.preventDefault()});
+async function ladeMessung(){
+  const w=Object.entries(await hole("/messung"));
+  $("messung").hidden=!w.length;$("messwerte").replaceChildren();
+  for(const [modell,[mittel,n]] of w){
+    const tr=el("tr",undefined,$("messwerte"));
+    el("td",modell,tr);el("td",(mittel*100).toFixed(1)+" %",tr);el("td",n+" S.",tr);
+  }
+}
+ladeMessung();
+for(const [id,nehmen] of [["nehmen",true],["verwerfen",false]])
+  $(id).onclick=async()=>{if(await sende("/entscheiden",{buch,seite,nehmen})){await zeigeBuch(buch);await zeigeSeite()}};
+ladeBuecher();takt();
+</script>
+</body>
+</html>

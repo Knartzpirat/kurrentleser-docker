@@ -1,0 +1,5 @@
+.env
+**/__pycache__
+*.log
+pc-helfer/token.txt
+pc-helfer/.venv

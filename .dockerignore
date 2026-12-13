@@ -1,0 +1,4 @@
+*
+!requirements.txt
+!app/*.py
+!app/gui.html
