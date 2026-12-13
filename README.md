@@ -16,7 +16,8 @@ curl -fsSL https://raw.githubusercontent.com/Knartzpirat/kurrentleser-docker/mai
    Schon vorhandene Ergebnisse (samt `register.json`) kommen nach `kurrentleser/ausgewertet`.
    Nie zwei Programme gleichzeitig auf denselben Daten arbeiten lassen.
 
-**Aktualisieren:** denselben Befehl noch einmal, danach **Edit → Apply** beim Container.
+**Aktualisieren:** Docker-Tab → **Check for Updates** → beim Container **apply update**. Jeder Stand, der die Tests
+auf GitHub besteht, wird als Image veröffentlicht. Den Befehl aus Schritt 1 braucht es dafür nicht mehr.
 
 ## Konten
 - Der **Admin** darf alles. **Mitglieder** lesen und korrigieren; Läufe, Ordner, PC-Helfer und Konten bleiben beim Admin.
@@ -31,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/Knartzpirat/kurrentleser-docker/mai
 
 ## Dokumente hochladen
 Admins und Mitglieder mit dem Recht **Hochladen** laden Bilder, ganze Ordner oder Archive (**ZIP, RAR, 7z**) über die
-Oberfläche hoch. Die Freigabe `scans` braucht dafür Schreibrecht (Container → Edit → Scans → Access Mode **Read/Write**).
+Oberfläche hoch. Die Freigabe `scans` braucht dafür Schreibrecht; das Template richtet es so ein.
 
 - Vorhandene Dateien werden nie überschrieben oder gelöscht.
 - PNG, TIFF, BMP und WebP bekommen eine JPG-Fassung zum Lesen, das Original bleibt daneben.

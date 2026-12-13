@@ -1,11 +1,15 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>kurrentleser</Name>
-  <Repository>kurrentleser:lokal</Repository>
+  <Repository>ghcr.io/knartzpirat/kurrentleser-docker:latest</Repository>
+  <Registry>https://ghcr.io</Registry>
+  <Project>https://github.com/Knartzpirat/kurrentleser-docker</Project>
+  <Support>https://github.com/Knartzpirat/kurrentleser-docker/issues</Support>
+  <TemplateURL>https://raw.githubusercontent.com/Knartzpirat/kurrentleser-docker/main/unraid/kurrentleser.xml</TemplateURL>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Liest alte Handschriften (Kirchenbuecher) ueber OmniRoute. Das Image baut install.sh direkt auf dem Server.</Overview>
+  <Overview>Liest alte Handschriften (Kirchenbuecher) ueber OmniRoute.</Overview>
   <Category>Productivity:</Category>
   <WebUI>http://[IP]:[PORT:8377]</WebUI>
   <ExtraParams>--user 99:100 --cap-drop=ALL --security-opt no-new-privileges:true --restart unless-stopped</ExtraParams>
