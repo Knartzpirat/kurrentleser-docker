@@ -56,7 +56,7 @@ Offen:
 
 ## Brand Commitments
 
-Name „Kurrentrixx“ (früher „Kurrentleser“; Repository, Image und Ordner heißen noch so). Logo: `app/logo.png`,
+Name „Kurrentrixx“ (früher „Kurrentleser“). Logo: `app/logo.png`,
 dunkelblaue Kachel mit verschwommener Handschrift, die zu klarer Schrift wird. Oberfläche und Texte auf Deutsch.
 
 ## Evidence on Hand

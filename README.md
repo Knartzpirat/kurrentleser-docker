@@ -2,7 +2,7 @@
 
 <img src="app/logo.png" alt="Kurrentrixx-Logo" width="160">
 
-Für Unraid. Projekt, Image und Container tragen technisch noch den alten Namen `kurrentleser`.
+Für Unraid.
 
 Liest alte Handschriften (Kirchenbücher und andere Dokumente) über OmniRoute, mit zwei Lesern und Schiedsrichter.
 Unraid erledigt alles; ein PC mit NVIDIA-Karte kann optional als zweiter Leser mithelfen.
@@ -11,13 +11,13 @@ Unraid erledigt alles; ein PC mit NVIDIA-Karte kann optional als zweiter Leser m
 1. Im Unraid-Terminal ausführen:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Knartzpirat/kurrentleser-docker/main/unraid/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Knartzpirat/kurrentrixx/main/unraid/install.sh | bash
 ```
 
-2. **Docker → Add Container → Template `kurrentleser`**, OmniRoute-Adresse und API-Key eintragen, **Apply**.
+2. **Docker → Add Container → Template `kurrentrixx`**, OmniRoute-Adresse und API-Key eintragen, **Apply**.
 3. Beim Container **Logs** öffnen, den **Einrichtungscode** ablesen und auf der Weboberfläche den Admin anlegen.
-4. Scans in die Freigabe `kurrentleser/scans` legen, je Buch ein Unterordner mit `.jpg`-Dateien.
-   Schon vorhandene Ergebnisse (samt `register.json`) kommen nach `kurrentleser/ausgewertet`.
+4. Scans in die Freigabe `kurrentrixx/scans` legen, je Buch ein Unterordner mit `.jpg`-Dateien.
+   Schon vorhandene Ergebnisse (samt `register.json`) kommen nach `kurrentrixx/ausgewertet`.
    Nie zwei Programme gleichzeitig auf denselben Daten arbeiten lassen.
 
 **Aktualisieren:** Docker-Tab → **Check for Updates** → beim Container **apply update**. Jeder Stand, der die Tests

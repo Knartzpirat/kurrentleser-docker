@@ -8,9 +8,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t kurrentleser:lokal .
-      - run: docker run --rm kurrentleser:lokal python kb.py selbsttest
-      - run: docker run --rm -v "$PWD:/repo:ro" kurrentleser:lokal python /repo/test.py
+      - run: docker build -t kurrentrixx:lokal .
+      - run: docker run --rm kurrentrixx:lokal python kb.py selbsttest
+      - run: docker run --rm -v "$PWD:/repo:ro" kurrentrixx:lokal python /repo/test.py
       - run: bash -n unraid/install.sh
       # Unraid holt sich von hier die Updates; nur was die Tests besteht, wird veroeffentlicht
       - name: Image veroeffentlichen
@@ -18,9 +18,9 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          image=ghcr.io/knartzpirat/kurrentleser-docker
+          image=ghcr.io/knartzpirat/kurrentrixx
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag kurrentleser:lokal "$image:latest"
-          docker tag kurrentleser:lokal "$image:${GITHUB_SHA::7}"
+          docker tag kurrentrixx:lokal "$image:latest"
+          docker tag kurrentrixx:lokal "$image:${GITHUB_SHA::7}"
           docker push "$image:latest"
           docker push "$image:${GITHUB_SHA::7}"
