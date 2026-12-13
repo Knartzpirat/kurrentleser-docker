@@ -10,16 +10,36 @@ Unraid erledigt alles; ein PC mit NVIDIA-Karte kann optional als zweiter Leser m
 curl -fsSL https://raw.githubusercontent.com/Knartzpirat/kurrentleser-docker/main/unraid/install.sh | bash
 ```
 
-2. **Docker → Add Container → Template `kurrentleser`**, Passwort, OmniRoute-Adresse und API-Key eintragen, **Apply**.
-3. Scans in die Freigabe `kurrentleser/scans` legen, je Buch ein Unterordner mit `.jpg`-Dateien.
+2. **Docker → Add Container → Template `kurrentleser`**, OmniRoute-Adresse und API-Key eintragen, **Apply**.
+3. Beim Container **Logs** öffnen, den **Einrichtungscode** ablesen und auf der Weboberfläche den Admin anlegen.
+4. Scans in die Freigabe `kurrentleser/scans` legen, je Buch ein Unterordner mit `.jpg`-Dateien.
    Schon vorhandene Ergebnisse (samt `register.json`) kommen nach `kurrentleser/ausgewertet`.
    Nie zwei Programme gleichzeitig auf denselben Daten arbeiten lassen.
 
 **Aktualisieren:** denselben Befehl noch einmal, danach **Edit → Apply** beim Container.
 
+## Konten
+- Der **Admin** darf alles. **Mitglieder** lesen und korrigieren; Läufe, Ordner, PC-Helfer und Konten bleiben beim Admin.
+  Ob ein Mitglied hochladen darf, stellt der Admin je Mitglied ein.
+- Mitglieder lädt der Admin unter **Einstellungen → Mitglieder** ein: per Mail (mit eigenem SMTP-Zugang) oder mit
+  einem Link zum Weitergeben. Der Link gilt 7 Tage und nur einmal. Die Adresse im Link ist die, unter der der Admin
+  gerade selbst arbeitet.
+- Beim Korrigieren wird gespeichert, wer was geändert hat; von Hand geänderte Wörter sind unterstrichen.
+- **Admin-Passwort vergessen:** `konten.json` im appdata-Ordner löschen und den Container neu starten. Danach gibt es
+  wieder einen Einrichtungscode; alle Konten müssen neu angelegt werden.
+- Das frühere gemeinsame Passwort (`KL_PASSWORT`) wird nicht mehr gebraucht und kann aus dem Container entfernt werden.
+
+## Dokumente hochladen
+Admins und Mitglieder mit dem Recht **Hochladen** laden Bilder, ganze Ordner oder Archive (**ZIP, RAR, 7z**) über die
+Oberfläche hoch. Die Freigabe `scans` braucht dafür Schreibrecht (Container → Edit → Scans → Access Mode **Read/Write**).
+
+- Vorhandene Dateien werden nie überschrieben oder gelöscht.
+- PNG, TIFF, BMP und WebP bekommen eine JPG-Fassung zum Lesen, das Original bleibt daneben.
+- PDF und Archive mit Passwort gehen noch nicht.
+
 ## Cloudflare Tunnel
 Beim Tunnel einen Public Hostname mit dem Dienst `http://IP-DES-UNRAID:8377` anlegen. Zusätzlich unter **Access → Applications**
-dieselbe Adresse schützen, damit nicht allein das Passwort im Internet steht.
+dieselbe Adresse schützen, damit nicht allein die Anmeldung im Internet steht (Mitglieder dort ebenfalls zulassen).
 
 ## PC-Helfer (optional)
 Ein Windows-PC mit NVIDIA-Karte liest als zweiter Leser mit, solange er an ist. Sonst liest sofort ein Cloud-Modell.
@@ -36,5 +56,6 @@ Der PC fragt selbst beim Server nach Arbeit: keine IP-Adresse, kein offener Port
 ## Gut zu wissen
 - Täglicher Lauf: Bücher ankreuzen, unter **Täglicher Lauf** speichern.
 - Ergebnisse gibt es in der Freigabe und als Download beim Buch.
-- Das Passwort steht im Unraid-Template im Klartext auf dem USB-Stick, wie bei anderen Containern auch.
+- Der OmniRoute-Schlüssel steht im Unraid-Template im Klartext auf dem USB-Stick, wie bei anderen Containern auch.
+  Passwörter werden nur gehasht gespeichert; das Passwort des Mail-Postausgangs muss in `konten.json` lesbar bleiben.
 - Test ohne Kosten: `python test.py`.

@@ -18,6 +18,7 @@ vorlagen=/boot/config/plugins/dockerMan/templates-user
 mkdir -p "$vorlagen"
 if [ -e "$vorlagen/my-kurrentleser.xml" ]; then
   echo "Template ist schon da, deine Eingaben bleiben."
+  echo "Zum Hochladen ueber die Oberflaeche: Container -> Edit -> Scans -> Access Mode auf Read/Write."
   echo "Fertig. Neues Image uebernehmen: Docker-Tab -> kurrentleser -> Edit -> Apply."
 else
   cp "$tmp/unraid/kurrentleser.xml" "$vorlagen/my-kurrentleser.xml"

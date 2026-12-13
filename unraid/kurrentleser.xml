@@ -10,11 +10,10 @@
   <WebUI>http://[IP]:[PORT:8377]</WebUI>
   <ExtraParams>--user 99:100 --cap-drop=ALL --security-opt no-new-privileges:true --restart unless-stopped</ExtraParams>
   <Config Name="Weboberflaeche" Target="8377" Default="8377" Mode="tcp" Description="Port der Oberflaeche" Type="Port" Display="always" Required="true" Mask="false">8377</Config>
-  <Config Name="Passwort" Target="KL_PASSWORT" Default="" Mode="" Description="Anmeldung, mindestens 12 Zeichen, Benutzername beliebig" Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="OmniRoute Adresse" Target="OMNIROUTE_URL" Default="http://OMNIROUTE-IP:20128/v1" Mode="" Description="Muss auf /v1 enden" Type="Variable" Display="always" Required="true" Mask="false">http://OMNIROUTE-IP:20128/v1</Config>
   <Config Name="OmniRoute API-Key" Target="OMNIROUTE_API_KEY" Default="" Mode="" Description="Schluessel aus OmniRoute" Type="Variable" Display="always" Required="true" Mask="true"/>
-  <Config Name="Scans" Target="/data/scans" Default="/mnt/user/kurrentleser/scans" Mode="ro" Description="Ordner mit den Scans (nur lesen)" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/kurrentleser/scans</Config>
+  <Config Name="Scans" Target="/data/scans" Default="/mnt/user/kurrentleser/scans" Mode="rw" Description="Ordner mit den Scans; Schreibrecht nur fuers Hochladen" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/kurrentleser/scans</Config>
   <Config Name="Ergebnisse" Target="/data/ausgewertet" Default="/mnt/user/kurrentleser/ausgewertet" Mode="rw" Description="Abschriften, PDF, Listen" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/kurrentleser/ausgewertet</Config>
-  <Config Name="Einstellungen" Target="/config" Default="/mnt/user/appdata/kurrentleser" Mode="rw" Description="Zeitplan und Verbrauch" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/kurrentleser</Config>
+  <Config Name="Einstellungen" Target="/config" Default="/mnt/user/appdata/kurrentleser" Mode="rw" Description="Konten, Zeitplan und Verbrauch" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/kurrentleser</Config>
   <Config Name="Seiten gleichzeitig" Target="KL_PARALLEL" Default="3" Mode="" Description="Bei haeufigen Limits 1 oder 2" Type="Variable" Display="advanced" Required="false" Mask="false">3</Config>
 </Container>

@@ -2,7 +2,7 @@
 
 Er fragt selbst beim Server nach Arbeit (verbindung.json kommt mit dem Download), nimmt also nichts von aussen an.
 """
-import io, json, socket, sys, threading, time
+import io, json, os, socket, sys, threading, time
 from pathlib import Path
 
 import requests
@@ -23,7 +23,7 @@ def main():
         sys.stdout = sys.stderr = open(log, "w" if neu else "a", encoding="utf-8", buffering=1)
     sperre = socket.socket()
     try:
-        sperre.bind(("127.0.0.1", 8378))  # nur ein Helfer je PC
+        sperre.bind(("127.0.0.1", int(os.environ.get("KL_HELFER_PORT", 8378))))  # nur ein Helfer je PC
     except OSError:
         return print("Der Helfer laeuft schon.")
     v = json.loads((HIER / "verbindung.json").read_text(encoding="utf-8"))

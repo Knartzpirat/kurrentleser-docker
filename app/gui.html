@@ -18,7 +18,7 @@ button{font:inherit;padding:7px 14px;border-radius:7px;border:1px solid var(--ra
 button.haupt{background:var(--akz);border-color:var(--akz);color:var(--bg);font-weight:600}
 button:disabled{opacity:.45;cursor:default}
 select{font:inherit;padding:5px;border:1px solid var(--rand);border-radius:7px;background:var(--bg);color:var(--tx)}
-input[type=text]{font:inherit;width:100%;padding:6px 8px;border:1px solid var(--rand);border-radius:7px;background:var(--bg);color:var(--tx)}
+input[type=text],input[type=password],input[type=email],input[type=file]{font:inherit;width:100%;padding:6px 8px;border:1px solid var(--rand);border-radius:7px;background:var(--bg);color:var(--tx)}
 .buch{display:grid;grid-template-columns:auto 1fr auto;gap:4px 8px;padding:8px 0;border-top:1px solid var(--rand);align-items:center}
 .buch progress{grid-column:2/4;width:100%;height:6px;accent-color:var(--akz)}
 .buch button{border:0;padding:0;background:none;text-align:left;text-decoration:underline dotted}
@@ -37,27 +37,120 @@ textarea{width:100%;height:70vh;font:14px/1.55 Georgia,serif;padding:8px;backgro
 table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--rand);padding:4px 8px;text-align:left}
 tbody tr{cursor:pointer}tbody tr:hover{background:var(--bg)}
 .tab{max-height:300px;overflow:auto}
+[hidden]{display:none!important}
+.mitglied .nuradmin{display:none}.mitglied .buch input{visibility:hidden}
+header nav{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+[aria-current=page]{border-color:var(--akz);color:var(--akz);font-weight:600}
+.schmal{max-width:640px;margin:0 auto;padding:16px 24px}
+.schmal label{display:block;margin-top:12px}
+.reiter{display:flex;gap:8px;margin-bottom:16px}
+.meldung{margin:12px 0 0;overflow-wrap:anywhere}
+.hand{text-decoration:underline 2px;text-decoration-color:var(--akz);text-underline-offset:3px}
+#herkunft{margin:0 0 8px}
+tbody.fest tr{cursor:default}tbody.fest tr:hover{background:none}
 </style>
 </head>
 <body>
-<header><h1>Kurrentleser</h1><span id="verbrauch" class="leise"></span></header>
-<main>
+<header><h1>Kurrentleser</h1><span id="verbrauch" class="leise"></span>
+<nav id="kopfnav" hidden aria-label="Bereiche">
+  <button id="zulesen" aria-current="page">Lesen</button>
+  <button id="zueinstellungen">Einstellungen</button>
+  <span id="ich" class="leise"></span>
+  <button id="abmelden">Abmelden</button>
+</nav></header>
+
+<div id="tor" class="schmal" hidden>
+  <section>
+    <h2 id="tortitel">Anmelden</h2>
+    <p id="torinfo" class="leise"></p>
+    <form id="torform">
+      <label id="codefeld">Einrichtungscode<input type="text" id="torcode" autocomplete="off"></label>
+      <label id="namefeld">Name<input type="text" id="torname" autocomplete="username"></label>
+      <label>Passwort<input type="password" id="torpass" autocomplete="current-password" required></label>
+      <label id="pass2feld">Passwort wiederholen<input type="password" id="torpass2" autocomplete="new-password"></label>
+      <div class="zeile"><button class="haupt" id="torknopf">Anmelden</button></div>
+    </form>
+    <p id="torfehler" class="meldung" role="alert"></p>
+  </section>
+</div>
+
+<div id="einstellungen" class="schmal" hidden>
+  <div class="reiter">
+    <button id="reitermitglieder" class="nuradmin">Mitglieder</button>
+    <button id="reiterkonto">Mein Konto</button>
+  </div>
+  <div id="seitemitglieder">
+    <section>
+      <h2>Mitglieder</h2>
+      <table><thead><tr><th>Name</th><th>Rolle</th><th>Hochladen</th><th></th></tr></thead><tbody id="mitglieder" class="fest"></tbody></table>
+    </section>
+    <section>
+      <h2>Mitglied einladen</h2>
+      <form id="einladeform">
+        <label>Name<input type="text" id="neuname" required></label>
+        <label>E-Mail (leer lassen, um den Link selbst weiterzugeben)<input type="email" id="neumail"></label>
+        <label>Rolle <select id="neurolle"><option value="mitglied">Mitglied: lesen und korrigieren</option><option value="admin">Admin: alles</option></select></label>
+        <label><input type="checkbox" id="neuhoch"> darf Dokumente hochladen</label>
+        <div class="zeile"><button class="haupt">Einladen</button></div>
+      </form>
+      <div id="einladelink" class="meldung" role="status"></div>
+    </section>
+    <section>
+      <h2>Postausgang für Einladungen</h2>
+      <small>Die SMTP-Daten deines Mailanbieters. Ohne sie bekommst du nur den Link zum Kopieren. Server leer speichern entfernt den Zugang.</small>
+      <form id="smtpform">
+        <label>SMTP-Server<input type="text" id="smtphost" placeholder="smtp.beispiel.de"></label>
+        <label>Port (587 oder 465)<input type="text" id="smtpport" inputmode="numeric" placeholder="587"></label>
+        <label>Benutzername<input type="text" id="smtpbenutzer" autocomplete="off"></label>
+        <label>Passwort<input type="password" id="smtppass" autocomplete="new-password"></label>
+        <label>Absenderadresse<input type="email" id="smtpabsender"></label>
+        <div class="zeile"><button>Postausgang speichern</button></div>
+      </form>
+      <p id="smtpinfo" class="meldung" role="status"></p>
+    </section>
+  </div>
+  <section id="seitekonto">
+    <h2>Passwort ändern</h2>
+    <form id="passform">
+      <label>Altes Passwort<input type="password" id="passalt" autocomplete="current-password" required></label>
+      <label>Neues Passwort (mindestens 12 Zeichen)<input type="password" id="passneu" autocomplete="new-password" minlength="12" required></label>
+      <div class="zeile"><button class="haupt">Passwort ändern</button></div>
+    </form>
+    <p id="passinfo" class="meldung" role="status"></p>
+  </section>
+</div>
+
+<main id="lesen" hidden>
 <div>
   <section>
     <h2>Bücher</h2>
     <div id="buecher"></div>
-    <div class="zeile"><label for="profil"><small>Profil der angekreuzten Bücher</small></label>
+    <div class="zeile nuradmin"><label for="profil"><small>Profil der angekreuzten Bücher</small></label>
       <select id="profil"><option value="kirchenbuch">Kirchenbuch (Einträge, Datumsprüfung)</option><option value="freitext">Freitext (beliebiges Dokument)</option></select>
       <button id="profilsetzen">Setzen</button></div>
-    <div class="zeile"><label><input type="checkbox" id="gratis" checked> Nur kostenloses Tageskontingent</label></div>
-    <small>Gratis, solange im Google-Projekt keine Abrechnung aktiv ist. Ohne Haken geht es nach dem Gratiskontingent mit dem Copilot-Abo und zuletzt mit dem Claude-Abo weiter.</small>
-    <div class="zeile">
+    <div class="zeile nuradmin"><label><input type="checkbox" id="gratis" checked> Nur kostenloses Tageskontingent</label></div>
+    <small class="nuradmin">Gratis, solange im Google-Projekt keine Abrechnung aktiv ist. Ohne Haken geht es nach dem Gratiskontingent mit dem Copilot-Abo und zuletzt mit dem Claude-Abo weiter.</small>
+    <div class="zeile nuradmin">
       <button class="haupt" id="start">Ausgewählte verarbeiten</button>
       <button id="stopp">Anhalten</button>
       <button id="gesamtneu">Gesamtdateien neu erstellen</button>
     </div>
   </section>
-  <section>
+  <section id="hochladeblock" hidden>
+    <h2>Dokumente hochladen</h2>
+    <form id="hochform">
+      <label for="hochziel"><small>Ordnername, z. B. Ort/Taufen 1800 (bei Ordnern und Archiven mit eigenen Ordnern darf er leer bleiben)</small></label>
+      <input type="text" id="hochziel">
+      <label for="hochdateien"><small>Bilder oder Archive (ZIP, RAR, 7z)</small></label>
+      <input type="file" id="hochdateien" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.bmp,.webp,.zip,.7z,.rar">
+      <label for="hochordner"><small>oder ein ganzer Ordner</small></label>
+      <input type="file" id="hochordner" webkitdirectory>
+      <div class="zeile"><button class="haupt" id="hochknopf">Hochladen</button></div>
+    </form>
+    <progress id="hochbalken" value="0" max="1" style="width:100%" hidden></progress>
+    <div id="hochinfo" role="status" class="meldung"></div>
+  </section>
+  <section class="nuradmin">
     <h2>Täglicher Lauf</h2>
     <label><input type="checkbox" id="planan"> Jeden Tag die angekreuzten Bücher verarbeiten</label>
     <div class="zeile"><label for="planzeit">Uhrzeit</label><input type="time" id="planzeit">
@@ -65,7 +158,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--bg)}
       <button id="planspeichern">Plan speichern</button></div>
     <small id="planinfo" role="status"></small>
   </section>
-  <section>
+  <section class="nuradmin">
     <h2>PC-Helfer</h2>
     <div id="helferstand" role="status">…</div>
     <small>Ein PC mit NVIDIA-Karte liest als zweiter Leser mit, solange er an ist.</small>
@@ -74,7 +167,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--bg)}
     <div class="zeile"><button id="helferladen">PC-Helfer herunterladen</button></div>
     <small>ZIP entpacken und <b>installieren.bat</b> doppelklicken. Die Datei enthält deinen Verbindungsschlüssel, nicht weitergeben.</small>
   </section>
-  <section id="ordnerblock">
+  <section id="ordnerblock" class="nuradmin">
     <h2><label for="quelle">Ordner</label></h2>
     <label for="quelle"><small>Quelle: Ordner mit den Scans, darin beliebig tief verschachtelt</small></label>
     <input type="text" id="quelle">
@@ -113,16 +206,16 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--bg)}
   <section id="detail" hidden>
     <h2 id="detailtitel"></h2>
     <div class="zeile" style="margin:0 0 12px">
-      <button id="neu">Neu scannen und vergleichen</button>
+      <button id="neu" class="nuradmin">Neu scannen und vergleichen</button>
       <button id="pdf">PDF öffnen</button>
       <button id="korr">Korrigieren</button>
       <button id="speichern" class="haupt" hidden>Korrektur speichern</button>
       <button id="abbrechen" hidden>Abbrechen</button>
-      <button id="nehmen" class="haupt" hidden>Neue Fassung behalten</button>
-      <button id="verwerfen" hidden>Alte Fassung behalten</button>
+      <button id="nehmen" class="haupt nuradmin" hidden>Neue Fassung behalten</button>
+      <button id="verwerfen" class="nuradmin" hidden>Alte Fassung behalten</button>
     </div>
     <div id="vergleich"></div>
-    <div class="zwei"><div><img id="scan" alt="Originalscan"></div><div><pre id="abschrift"></pre><textarea id="editor" aria-label="Abschrift korrigieren" spellcheck="false" hidden></textarea></div></div>
+    <div class="zwei"><div><img id="scan" alt="Originalscan"></div><div><p id="herkunft" class="leise" hidden></p><pre id="abschrift"></pre><textarea id="editor" aria-label="Abschrift korrigieren" spellcheck="false" hidden></textarea></div></div>
   </section>
 </div>
 </main>
@@ -131,13 +224,15 @@ const $=id=>document.getElementById(id);
 let buch="", seite="", lief=false, bildstand="";
 // Modelltext ist fremder Inhalt: nur ueber textContent einsetzen.
 const el=(tag,text,eltern)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(eltern)eltern.appendChild(e);return e};
-const hole=async u=>(await fetch(u)).json();
+// abgemeldet oder abgelaufen: zurueck zur Anmeldung
+const hole=async u=>{const r=await fetch(u);if(r.status===401){location.reload();throw new Error("abgemeldet")}return r.json()};
 async function sende(u,daten){
   const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json","X-KB":"1"},body:JSON.stringify(daten||{})});
-  if(!r.ok) alert((await r.json()).fehler||"Fehler "+r.status);
+  if(r.status===401) location.reload();
+  else if(!r.ok) alert((await r.json()).fehler||"Fehler "+r.status);
   return r.ok;
 }
-let ungespeichert=false;
+let ungespeichert=false, laedtHoch=false;
 function bearbeiten(an){
   $("editor").hidden=$("speichern").hidden=$("abbrechen").hidden=!an;
   $("abschrift").hidden=$("korr").hidden=an;
@@ -184,6 +279,18 @@ function markiert(text,unsicher){
   const w=[...new Set(unsicher.concat("[?]"))].filter(x=>x).map(x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
   text.split(new RegExp("("+w.join("|")+")")).forEach((t,i)=>i%2?el("mark",t,ziel):ziel.append(t));
 }
+// Woerter, die ein Mensch geschrieben hat, unterstreichen; der Name steht beim Draufzeigen
+function zeigeAutoren(text,autoren){
+  const ziel=$("abschrift");ziel.replaceChildren();
+  let i=0;
+  for(const t of text.split(/(\s+)/)){
+    if(!t.trim()){ziel.append(t);continue}
+    const wer=autoren[i++];
+    if(wer){const s=el("span",t,ziel);s.className="hand";s.title="geändert von "+wer}
+    else if(t.includes("[?]")) el("mark",t,ziel);
+    else ziel.append(t);
+  }
+}
 let aktuell="";
 async function zeigeSeite(){
   const d=await hole("/seite?"+q()), f=d.neu||d.alt;
@@ -196,6 +303,13 @@ async function zeigeSeite(){
   // waehrend ein Neu-Vorschlag offen ist, wird erst entschieden, dann korrigiert
   if(!$("editor").hidden){} else $("korr").hidden=!d.alt||!!d.neu;
   markiert(d.neu?d.neu.text:aktuell,d.neu?d.neu.unsicher:d.korrektur?[]:f.unsicher);
+  const hand=!d.neu&&d.stand.length;
+  $("herkunft").hidden=!hand;
+  if(hand){
+    zeigeAutoren(aktuell,d.autoren);
+    const s=d.stand[0],namen=[...new Set(d.autoren.filter(x=>x))];
+    $("herkunft").textContent=(namen.length?"Unterstrichen: von Hand geändert ("+namen.join(", ")+"). ":"Von Hand geprüft. ")+"Zuletzt gespeichert von "+s.wer+(s.wann?" am "+s.wann:"")+".";
+  }
   const t=el("table",undefined,v), kopf=el("tr",undefined,el("thead",undefined,t));
   el("th","",kopf);if(d.alt)el("th",d.neu?"Bisher":"Stand",kopf);if(d.neu)el("th","Neu",kopf);
   const tb=el("tbody",undefined,t);
@@ -256,7 +370,6 @@ $("planspeichern").onclick=async()=>{
 };
 $("helferadresse").value=location.origin;
 $("helferladen").onclick=()=>{location.href="/helfer.zip?adresse="+encodeURIComponent($("helferadresse").value.trim())};
-ladePlan();
 $("gesamtneu").onclick=()=>sende("/gesamt");
 $("profilsetzen").onclick=async()=>{if(await sende("/profil",{buecher:[...document.querySelectorAll("#buecher input:checked")].map(i=>i.value),profil:$("profil").value}))ladeBuecher()};
 $("setzen").onclick=async()=>{if(await sende("/quelle",{quelle:$("quelle").value,ausgabe:$("ausgabe").value})){$("liste").hidden=$("detail").hidden=true;ladeBuecher()}};
@@ -269,7 +382,7 @@ $("speichern").onclick=async()=>{
   if(!await sende("/korrektur",{buch,seite,text:$("editor").value})) return;
   bearbeiten(false);await zeigeBuch(buch);await zeigeSeite();await ladeMessung();
 };
-addEventListener("beforeunload",e=>{if(ungespeichert)e.preventDefault()});
+addEventListener("beforeunload",e=>{if(ungespeichert||laedtHoch)e.preventDefault()});
 async function ladeMessung(){
   const w=Object.entries(await hole("/messung"));
   $("messung").hidden=!w.length;$("messwerte").replaceChildren();
@@ -278,10 +391,150 @@ async function ladeMessung(){
     el("td",modell,tr);el("td",(mittel*100).toFixed(1)+" %",tr);el("td",n+" S.",tr);
   }
 }
-ladeMessung();
 for(const [id,nehmen] of [["nehmen",true],["verwerfen",false]])
   $(id).onclick=async()=>{if(await sende("/entscheiden",{buch,seite,nehmen})){await zeigeBuch(buch);await zeigeSeite()}};
-ladeBuecher();takt();
+
+// ---- Anmeldung und Einstellungen ----
+const einladung=new URLSearchParams(location.hash.slice(1)).get("einladung");
+let ich=null;
+const post=async(u,daten)=>{
+  const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json","X-KB":"1"},body:JSON.stringify(daten)});
+  return {ok:r.ok,...await r.json().catch(()=>({}))};
+};
+async function tor(einrichtung){
+  const art=einladung?"annehmen":einrichtung?"einrichten":"anmelden";
+  $("tor").hidden=false;
+  $("tortitel").textContent={annehmen:"Einladung annehmen",einrichten:"Admin einrichten",anmelden:"Anmelden"}[art];
+  $("codefeld").hidden=art!=="einrichten";$("namefeld").hidden=art==="annehmen";$("pass2feld").hidden=art==="anmelden";
+  $("torknopf").textContent={annehmen:"Passwort festlegen",einrichten:"Admin anlegen",anmelden:"Anmelden"}[art];
+  if(art!=="anmelden") $("torpass").autocomplete="new-password";
+  if(art==="einrichten") $("torinfo").textContent="Erster Start. Der Einrichtungscode steht im Protokoll des Containers (Unraid: Docker, Symbol des Containers, Logs). Passwort: mindestens 12 Zeichen.";
+  if(art==="annehmen"){
+    const a=await post("/einladung",{token:einladung});
+    $("torinfo").textContent=a.ok?"Willkommen "+a.name+". Vergib dein Passwort (mindestens 12 Zeichen).":a.fehler;
+  }
+  $("torform").onsubmit=async e=>{
+    e.preventDefault();
+    if(art!=="anmelden"&&$("torpass").value!==$("torpass2").value){$("torfehler").textContent="Die beiden Passwörter sind verschieden.";return}
+    $("torknopf").disabled=true;
+    const a=await post("/"+art,{code:$("torcode").value,name:$("torname").value,passwort:$("torpass").value,token:einladung});
+    $("torknopf").disabled=false;
+    if(!a.ok){$("torfehler").textContent=a.fehler||"Das hat nicht geklappt.";return}
+    history.replaceState(null,"",location.pathname);location.reload();
+  };
+}
+function bereich(einstellungen){
+  $("lesen").hidden=einstellungen;$("einstellungen").hidden=!einstellungen;
+  $("zulesen").toggleAttribute("aria-current",false);$("zueinstellungen").toggleAttribute("aria-current",false);
+  $(einstellungen?"zueinstellungen":"zulesen").setAttribute("aria-current","page");
+  if(einstellungen) reiter(ich.rolle==="admin"?"mitglieder":"konto");
+}
+function reiter(welcher){
+  for(const n of ["mitglieder","konto"]){
+    $("seite"+n).hidden=n!==welcher;
+    n===welcher?$("reiter"+n).setAttribute("aria-current","page"):$("reiter"+n).removeAttribute("aria-current");
+  }
+  if(welcher==="mitglieder") ladeMitglieder();
+}
+async function ladeMitglieder(){
+  const d=await hole("/mitglieder");
+  $("mitglieder").replaceChildren();
+  const zeile=(name,rolle,frage,b)=>{
+    const tr=el("tr",undefined,$("mitglieder"));el("td",name,tr);el("td",rolle,tr);
+    const r=el("td",undefined,tr);
+    if(b&&b.rolle!=="admin"){
+      const h=el("input",undefined,r);h.type="checkbox";h.checked=b.hochladen;h.setAttribute("aria-label",name+" darf hochladen");
+      h.onchange=async()=>{if(!await sende("/rechte",{name,hochladen:h.checked}))ladeMitglieder()};
+    } else if(b) r.textContent="immer";
+    const z=el("td",undefined,tr);
+    if(name===ich.name) return;
+    el("button","Entfernen",z).onclick=async()=>{if(confirm(frage)&&await sende("/entfernen",{name}))ladeMitglieder()};
+  };
+  for(const b of d.benutzer) zeile(b.name,b.rolle==="admin"?"Admin":"Mitglied",b.name+" entfernen? Korrekturen behalten den Namen.",b);
+  for(const e of d.einladungen) zeile(e.name,"eingeladen bis "+e.bis,"Einladung für "+e.name+" zurückziehen?");
+  for(const k of ["host","port","benutzer","absender"]) $("smtp"+k).value=d.smtp[k];
+  $("smtppass").placeholder=d.smtp.passwort_gesetzt?"gespeichert, leer lassen zum Behalten":"";
+}
+$("einladeform").onsubmit=async e=>{
+  e.preventDefault();
+  const a=await post("/einladen",{name:$("neuname").value,email:$("neumail").value,rolle:$("neurolle").value,adresse:location.origin,hochladen:$("neuhoch").checked});
+  const z=$("einladelink");z.replaceChildren();
+  if(!a.ok){z.textContent=a.fehler||"Das hat nicht geklappt.";return}
+  el("p",a.gesendet?"Einladung per Mail verschickt. Der Link zur Sicherheit:":(a.fehler||"Gib diesen Link weiter, er gilt 7 Tage und nur einmal:"),z);
+  const f=el("input",undefined,z);f.type="text";f.readOnly=true;f.value=a.link;f.setAttribute("aria-label","Einladungslink");f.onfocus=()=>f.select();
+  e.target.reset();ladeMitglieder();
+};
+$("smtpform").onsubmit=async e=>{
+  e.preventDefault();
+  const daten={};for(const k of ["host","port","benutzer","absender"]) daten[k]=$("smtp"+k).value;
+  daten.passwort=$("smtppass").value;
+  const a=await post("/postausgang",daten);
+  $("smtpinfo").textContent=a.ok?"Gespeichert.":a.fehler||"Das hat nicht geklappt.";
+  if(a.ok){$("smtppass").value="";ladeMitglieder()}
+};
+$("passform").onsubmit=async e=>{
+  e.preventDefault();
+  const a=await post("/passwort",{alt:$("passalt").value,neu:$("passneu").value});
+  $("passinfo").textContent=a.ok?"Passwort geändert, andere Geräte sind abgemeldet.":a.fehler||"Das hat nicht geklappt.";
+  if(a.ok) e.target.reset();
+};
+// in Stuecken, weil Cloudflare hoechstens 100 MB je Anfrage durchlaesst
+const STUECK=20*1024*1024;
+$("hochform").onsubmit=async e=>{
+  e.preventDefault();
+  const alle=[...$("hochdateien").files,...$("hochordner").files];
+  const dateien=alle.filter(f=>/\.(jpe?g|png|tiff?|bmp|webp|zip|7z|rar)$/i.test(f.name));
+  const info=$("hochinfo"),balken=$("hochbalken");
+  info.replaceChildren();
+  if(!dateien.length){info.textContent=alle.length?"Darunter sind keine Bilder und keine Archive.":"Erst Dateien oder einen Ordner auswählen.";return}
+  const gesamt=dateien.reduce((a,f)=>a+f.size,0)||1;
+  let davor=0,neu=0,vorhanden=0;const weg=[],fehler=[];
+  laedtHoch=true;$("hochknopf").disabled=true;balken.hidden=false;balken.max=gesamt;
+  for(const [nr,f] of dateien.entries()){
+    const pfad=f.webkitRelativePath||f.name;
+    const id=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,"0")).join("");
+    let offset=0;
+    try{
+      do{
+        const teil=f.slice(offset,offset+STUECK),ende=offset+teil.size>=f.size;
+        info.textContent="Datei "+(nr+1)+" von "+dateien.length+": "+pfad+(ende&&/\.(zip|7z|rar)$/i.test(pfad)?" wird entpackt":"");
+        const u=new URLSearchParams({id,offset,ende:ende?1:0,pfad,ziel:$("hochziel").value.trim()});
+        const r=await fetch("/hochladen?"+u,{method:"POST",headers:{"X-KB":"1"},body:teil});
+        const a=await r.json().catch(()=>({}));
+        if(!r.ok) throw new Error(a.fehler||"Fehler "+r.status);
+        if(ende){neu+=a.neu;vorhanden+=a.vorhanden;weg.push(...a.uebersprungen)}
+        offset+=teil.size;balken.value=davor+offset;
+      }while(offset<f.size);
+    }catch(err){fehler.push(pfad+": "+err.message)}
+    davor+=f.size;
+  }
+  laedtHoch=false;$("hochknopf").disabled=false;balken.hidden=true;
+  info.replaceChildren();
+  el("div",neu+" neue Bilder übernommen"+(vorhanden?", "+vorhanden+" waren schon da":"")+".",info);
+  if(weg.length) el("div",weg.length+" nicht übernommen: "+weg.slice(0,5).join(", ")+(weg.length>5?" …":""),info);
+  for(const t of fehler.slice(0,5)) el("div","⚠ "+t,info);
+  if(!fehler.length) e.target.reset();
+  ladeBuecher();
+};
+$("zulesen").onclick=()=>bereich(false);
+$("zueinstellungen").onclick=()=>bereich(true);
+$("reitermitglieder").onclick=()=>reiter("mitglieder");
+$("reiterkonto").onclick=()=>reiter("konto");
+$("abmelden").onclick=async()=>{if(verwerfenOk()){ungespeichert=false;await post("/abmelden",{});location.reload()}};
+addEventListener("hashchange",()=>location.reload());
+(async()=>{
+  const r=await fetch("/ich"), d=await r.json();
+  // ein Einladungslink gilt auch, wenn hier noch jemand anderes angemeldet ist
+  if(einladung||!r.ok) return tor(d.einrichtung);
+  ich=d;
+  document.body.classList.toggle("mitglied",ich.rolle!=="admin");
+  $("ich").textContent=ich.name;
+  $("kopfnav").hidden=$("lesen").hidden=false;
+  $("hochladeblock").hidden=!ich.hochladen;
+  if(ich.rolle==="admin") ladePlan();
+  else $("verbrauch").hidden=true;
+  ladeMessung();ladeBuecher();takt();
+})();
 </script>
 </body>
 </html>

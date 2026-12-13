@@ -1,16 +1,21 @@
-"""Oberflaeche im Browser. Im Container: python gui.py, erreichbar auf Port 8377 (Anmeldung mit KL_PASSWORT)."""
-import base64, difflib, hmac, io, json, os, queue, re, secrets, shutil, sys, threading, time, zipfile
+"""Oberflaeche im Browser. Im Container: python gui.py, erreichbar auf Port 8377 (Anmeldung mit eigenen Konten)."""
+import difflib, hmac, io, json, os, queue, re, secrets, shutil, sys, threading, time, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
+import hochladen
 import kb
+import konten
 
 PORT = int(os.environ.get("KL_PORT", 8377))
 BIND = os.environ.get("KL_BIND", "127.0.0.1")
-PASSWORT = os.environ.get("KL_PASSWORT", "")
 PARALLEL = max(1, int(os.environ.get("KL_PARALLEL") or 3))
+# Laeufe, Schluessel, Kosten und Konten verwaltet nur der Admin
+MITGLIED_DARF = {"/korrektur", "/passwort", "/abmelden"}
+NUR_ADMIN_LESEN = {"/helfer.zip", "/mitglieder"}
 DOWNLOADS = {"pdf": ("buch.pdf", "application/pdf"), "text": ("buch.md", "text/markdown; charset=utf-8"),
              "personen": ("personen.csv", "text/csv; charset=utf-8")}
 
@@ -199,7 +204,7 @@ def entscheide(buch, name, nehmen):
     kb.gesamt(buch)
 
 
-def speichere_korrektur(buch, name, text):
+def speichere_korrektur(buch, name, text, wer):
     text = text.replace("\r\n", "\n").strip()
     if not text or not (kb.AUS / buch / f"{name}.json").exists():
         raise ValueError("leerer Text oder Seite noch nicht verarbeitet")
@@ -209,7 +214,10 @@ def speichere_korrektur(buch, name, text):
         alt.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ziel, alt)
     ziel.parent.mkdir(parents=True, exist_ok=True)
+    verlauf = korrektur_verlauf(buch, name)
+    verlauf.append({"wer": wer, "wann": time.strftime("%d.%m.%Y %H:%M"), "text": text})
     ziel.write_text(text, encoding="utf-8")
+    ziel.with_suffix(".json").write_text(json.dumps(verlauf, ensure_ascii=False), encoding="utf-8")
     kb.korrigiere(buch, name)
     kb.gesamt(buch)
 
@@ -218,13 +226,37 @@ def lies(pfad):
     return json.loads(pfad.read_text(encoding="utf-8")) if pfad.exists() else None
 
 
+def korrektur_verlauf(buch, name):
+    ziel = kb.korrektur(buch, name)
+    verlauf = lies(ziel.with_suffix(".json")) or []
+    if not verlauf and ziel.exists():  # Korrektur aus der Zeit vor den Konten
+        verlauf = [{"wer": "unbekannt", "wann": "", "text": ziel.read_text(encoding="utf-8")}]
+    return verlauf
+
+
+def autoren(maschine, verlauf):
+    """Je Wort der letzten Fassung: wer es von Hand geschrieben hat, None = so von der KI gelesen."""
+    woerter, von = maschine.split(), [None] * len(maschine.split())
+    for stand in verlauf:
+        neu = stand["text"].split()
+        neu_von = [stand["wer"]] * len(neu)
+        for art, i1, i2, j1, j2 in difflib.SequenceMatcher(None, woerter, neu, autojunk=False).get_opcodes():
+            if art == "equal":
+                neu_von[j1:j2] = von[i1:i2]
+        woerter, von = neu, neu_von
+    return von
+
+
 def seite(buch, name):
     alt, neu = lies(kb.AUS / buch / f"{name}.json"), lies(kb.AUS / buch / "neu" / f"{name}.json")
     teil = lambda d: d and {"text": kb.klartext(d), "kennzahlen": kb.kennzahlen(d), "warnungen": d["warnungen"],
                             "modelle": d.get("modelle", []),
                             "unsicher": [u for e in d["eintraege"] for u in e.get("unsicher") or [] if isinstance(u, str)]}
     diff = list(difflib.ndiff(kb.klartext(alt).split(), kb.klartext(neu).split())) if alt and neu else []
-    return {"korrektur": alt and alt.get("korrigiert"), "alt": teil(alt), "neu": teil(neu), "diff": [t for t in diff if t[0] != "?"]}
+    verlauf = korrektur_verlauf(buch, name) if alt and alt.get("korrigiert") else []
+    return {"autoren": autoren(kb.klartext(alt), verlauf) if verlauf else [],
+            "stand": [{"wer": s["wer"], "wann": s["wann"]} for s in verlauf[-1:]],
+            "korrektur": alt and alt.get("korrigiert"), "alt": teil(alt), "neu": teil(neu), "diff": [t for t in diff if t[0] != "?"]}
 
 
 def plan():
@@ -289,27 +321,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(inhalt)
 
-    def erlaubt(self):
-        """Mit Passwort: Basic-Anmeldung (Name beliebig). Ohne Passwort nur lokal, gegen DNS-Rebinding."""
-        if not PASSWORT:
-            if self.headers.get("Host") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
-                return True
-            self.antwort({}, code=403)
-            return False
-        kopf = self.headers.get("Authorization", "")
+    def sitzung(self):
         try:
-            passwort = base64.b64decode(kopf.removeprefix("Basic ")).split(b":", 1)[1]
-        except (ValueError, IndexError):
-            passwort = b""
-        if kopf.startswith("Basic ") and hmac.compare_digest(passwort, PASSWORT.encode()):
-            return True
-        if kopf:
-            time.sleep(1)  # Durchprobieren bremsen
-        self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="Kurrentleser", charset="UTF-8"')
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-        return False
+            return SimpleCookie(self.headers.get("Cookie", "")).get("kl").value
+        except (CookieError, AttributeError):
+            return ""
+
+    def cookie(self, sid, dauer=konten.SITZUNG_TAGE * 86400):
+        sicher = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+        return {"Set-Cookie": f"kl={sid}; Path=/; Max-Age={dauer}; HttpOnly; SameSite=Lax{sicher}"}
+
+    def anfrage(self):
+        laenge = int(self.headers.get("Content-Length", 0))
+        if not 0 <= laenge <= 2_000_000:
+            raise ValueError("Anfrage zu gross")
+        q = json.loads(self.rfile.read(laenge) or "{}")
+        if not isinstance(q, dict):
+            raise ValueError("unbekannte Anfrage")
+        return q
+
+    def ohne_anmeldung(self, q):
+        """Einrichten, Anmelden, Einladung annehmen. Antwortet mit dem Sitzungs-Cookie."""
+        if self.path == "/anmelden":
+            sid = konten.anmelden(q.get("name", ""), q.get("passwort", ""))
+        elif self.path == "/einrichten":
+            sid = konten.einrichten(q.get("code", ""), q.get("name", ""), q.get("passwort", ""))
+        elif self.path == "/annehmen":
+            sid = konten.annehmen(q.get("token", ""), q.get("passwort", ""))
+        elif self.path == "/einladung":
+            return self.antwort({"name": konten.einladung(q.get("token", ""))["name"]})
+        else:
+            return self.antwort({}, code=401)
+        self.antwort({"ok": True}, kopf=self.cookie(sid))
 
     def helfer(self):
         """Anfragen des PC-Helfers, angemeldet mit seinem eigenen Token statt mit dem Passwort."""
@@ -344,6 +387,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.antwort({})
         return self.antwort({}, code=404)
 
+    def hochladen(self, ich):
+        """Ein Teilstueck einer Datei; beim letzten wird sie einsortiert bzw. entpackt."""
+        laenge = int(self.headers.get("Content-Length", 0))
+        if not 0 <= laenge <= hochladen.MAX_STUECK:
+            raise ValueError("Teilstueck zu gross")
+        daten = self.rfile.read(laenge)  # auch bei Ablehnung lesen, sonst sieht der Browser nur einen Abbruch
+        if not ich:
+            return self.antwort({}, code=401)
+        if not ich["hochladen"]:
+            return self.antwort({"fehler": "du darfst nichts hochladen"}, code=403)
+        q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query, keep_blank_values=True).items()}
+        teil = hochladen.stueck(kb.QUELLE, q["id"], int(q["offset"]), daten)
+        if q.get("ende") != "1":
+            return self.antwort({"ok": True})
+        # shortcut: entpackt in dieser Anfrage; dauert das ueber 100 s, meldet Cloudflare einen Fehler, obwohl es weiterlaeuft
+        self.antwort({"ok": True, **hochladen.fertig(kb.QUELLE, teil, q["pfad"], q.get("ziel", ""))})
+
     def ziel(self, q):
         buch, name = q.get("buch", ""), q.get("seite", "")
         if buch not in buecher() or name not in seitennamen(buch):
@@ -353,13 +413,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/helfer/"):
             return self.helfer()
-        if not self.erlaubt():
-            return
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path == "/":  # ohne Daten; die Seite zeigt Anmeldung oder Oberflaeche
+            return self.antwort((kb.HIER / "gui.html").read_bytes(), "text/html; charset=utf-8",
+                                kopf={"X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"})
+        ich = konten.wer(self.sitzung())
+        if u.path == "/ich":
+            return self.antwort(ich or {"einrichtung": bool(konten.einrichtungscode)}, code=200 if ich else 401)
+        if not ich:
+            return self.antwort({}, code=401)
+        if u.path in NUR_ADMIN_LESEN and ich["rolle"] != "admin":
+            return self.antwort({"fehler": "nur der Admin"}, code=403)
         try:
-            if u.path == "/":
-                self.antwort((kb.HIER / "gui.html").read_bytes(), "text/html; charset=utf-8")
+            if u.path == "/mitglieder":
+                self.antwort(konten.liste())
             elif u.path == "/status":
                 self.antwort({**status, "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT, "helfer": helfer_da()})
             elif u.path == "/plan":
@@ -412,16 +480,32 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/helfer/"):
             return self.helfer()
         # Der eigene Header zwingt fremde Webseiten in eine Vorabfrage, die hier scheitert.
-        if not self.erlaubt():
-            return
         if self.headers.get("X-KB") != "1":
             return self.antwort({}, code=403)
         try:
-            laenge = int(self.headers.get("Content-Length", 0))
-            if not 0 <= laenge <= 2_000_000:
-                raise ValueError("Anfrage zu gross")
-            q = json.loads(self.rfile.read(laenge) or "{}")
-            if self.path == "/stopp":
+            ich = konten.wer(self.sitzung())
+            if urlparse(self.path).path == "/hochladen":
+                return self.hochladen(ich)
+            q = self.anfrage()
+            if not ich:
+                return self.ohne_anmeldung(q)
+            if self.path not in MITGLIED_DARF and ich["rolle"] != "admin":
+                return self.antwort({"fehler": "nur der Admin"}, code=403)
+            if self.path == "/abmelden":
+                konten.abmelden(self.sitzung())
+                return self.antwort({"ok": True}, kopf=self.cookie("", 0))
+            elif self.path == "/passwort":
+                sid = konten.passwort_aendern(ich["name"], q.get("alt", ""), q.get("neu", ""))
+                return self.antwort({"ok": True}, kopf=self.cookie(sid))
+            elif self.path == "/einladen":
+                return self.antwort(konten.einladen(q.get("name", ""), q.get("email", ""), q.get("rolle", ""), str(q.get("adresse", "")), bool(q.get("hochladen"))))
+            elif self.path == "/rechte":
+                konten.recht_hochladen(str(q.get("name", "")), q.get("hochladen"))
+            elif self.path == "/entfernen":
+                konten.entfernen(str(q.get("name", "")), ich["name"])
+            elif self.path == "/postausgang":
+                konten.smtp_speichern(q)
+            elif self.path == "/stopp":
                 stopp.set()
             elif self.path == "/start":
                 if not status["laeuft"]:
@@ -452,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("erst den laufenden Auftrag abwarten")
                 entscheide(*self.ziel(q), bool(q.get("nehmen")))
             elif self.path == "/korrektur":
-                speichere_korrektur(*self.ziel(q), q["text"])
+                speichere_korrektur(*self.ziel(q), q["text"], ich["name"])
             elif self.path == "/quelle":
                 if status["laeuft"]:
                     raise ValueError("erst den laufenden Auftrag abwarten")
@@ -467,11 +551,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def start():
-    if BIND != "127.0.0.1" and len(PASSWORT) < 12:
-        sys.exit("KL_PASSWORT fehlt oder ist kuerzer als 12 Zeichen")
+    konten.lade(kb.DATEN)
     server = ThreadingHTTPServer((BIND, PORT), Handler)
     threading.Thread(target=planer, daemon=True).start()
     print(f"Oberflaeche auf {BIND}:{PORT}, {PARALLEL} Seiten gleichzeitig")
+    if konten.einrichtungscode:
+        print(f"Noch kein Konto. Einrichtungscode fuer den Admin: {konten.einrichtungscode}", flush=True)
     return server
 
 
