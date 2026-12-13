@@ -1,5 +1,5 @@
 """Uebersicht ueber alle Seiten: Volltextsuche, Tags, KI-Tag-Vorschlag und Vorschaubilder."""
-import hashlib, io, json, os, re, threading
+import hashlib, io, json, os, re, threading, time
 from functools import lru_cache
 import requests
 from PIL import Image
@@ -187,15 +187,20 @@ def vorschlag(buch, seite, vorhandene, gratis=True):
             dienst, name = "omniroute", modell
         try:
             url, kopf = kb.zugang(dienst)
+            t0 = time.time()
             r = requests.post(url + "/chat/completions", timeout=60 if not kb.lokal(modell) else 600, headers=kopf,
                               json={"model": name, "stream": False, "max_tokens": 2000,
                                     "messages": [{"role": "user", "content": prompt}]})
             if r.status_code != 200:
+                kb.protokolliere("anfrage", aufgabe="tags", modell=modell, ergebnis="dienstfehler",
+                                 sek=round(time.time() - t0, 1), grund=f"HTTP {r.status_code}")
                 continue
             antwort = r.json()["choices"][0]["message"]["content"]
             liste = saeubere(json.loads(antwort[antwort.index("{"): antwort.rindex("}") + 1])["tags"])[:8]
-        except (SystemExit, requests.RequestException, ValueError, KeyError, IndexError, TypeError):
+        except (SystemExit, requests.RequestException, ValueError, KeyError, IndexError, TypeError) as e:
+            kb.protokolliere("anfrage", aufgabe="tags", modell=modell, ergebnis="fehlgeschlagen", grund=str(e)[:200])
             continue
         kb.verbrauch(modell)
+        kb.protokolliere("anfrage", aufgabe="tags", modell=modell, ergebnis="ok", sek=round(time.time() - t0, 1))
         return liste
     raise ValueError("kein Modell hat Tags geliefert (Kontingent leer?)")

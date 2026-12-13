@@ -148,12 +148,21 @@ mark{background:var(--gelb);color:inherit;border-radius:3px;padding:0 2px}
 .hand{text-decoration:underline 2px;text-decoration-color:var(--akz);text-underline-offset:4px}
 del{background:#d9534f40}ins{background:#3fa34d50;text-decoration:none}
 table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--rand);padding:5px 8px;text-align:left;overflow-wrap:anywhere}
+.werte{font-variant-numeric:tabular-nums}.werte td{overflow-wrap:break-word}.werte th{font-weight:600;font-size:13px;color:var(--leise);overflow-wrap:normal}
+#einstellungen #auswertung>section{margin:0 0 16px;overflow-x:auto}
 #hinweise{overflow-wrap:anywhere}
 @media(max-width:600px){
   #seitemitglieder thead{display:none}
-  #mitglieder tr,#nutzwerte tr,#messwerte tr{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;padding:8px 0;border-bottom:1px solid var(--rand)}
-  #mitglieder td,#nutzwerte td,#messwerte td{border:0;padding:0;min-width:0}
-  #mitglieder td:first-child,#nutzwerte td:first-child,#messwerte td:first-child{flex:1 1 100%;font-weight:600}
+  .werte thead{display:none}
+  .werte,.werte tbody,.werte tr,.werte td{display:block;width:100%}
+  .werte tr{padding:8px 0;border-bottom:1px solid var(--rand)}
+  .werte td{border:0;padding:1px 0;display:flex;justify-content:space-between;gap:12px;text-align:right}
+  .werte td::before{content:attr(data-t);color:var(--leise);text-align:left;flex:none}
+  .werte td:first-child{display:block;text-align:left;font-weight:600;overflow-wrap:anywhere}
+  .werte td:first-child::before{content:none}
+  #mitglieder tr,#nutzwerte tr{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;padding:8px 0;border-bottom:1px solid var(--rand)}
+  #mitglieder td,#nutzwerte td{border:0;padding:0;min-width:0}
+  #mitglieder td:first-child,#nutzwerte td:first-child{flex:1 1 100%;font-weight:600}
   #mitglieder td:nth-child(3):not(:empty)::before{content:"Hochladen: "}
   #mitglieder td:last-child{margin-left:auto}
 }
@@ -453,6 +462,7 @@ body.draussen header{display:none}
       <button type="button" data-s="aufgaben">Aufgaben</button>
       <button type="button" data-s="modelle">Modelle</button>
       <button type="button" data-s="vergleiche">Vergleiche</button>
+      <button type="button" data-s="auswertung">Auswertung</button>
       <button type="button" data-s="zugaenge">Zugänge</button>
       <h3>Allgemein</h3>
       <button type="button" data-s="einrichtung">Einrichtung</button>
@@ -481,6 +491,13 @@ body.draussen header{display:none}
   </div>
   <div id="ki_vergleiche" class="unterseite" hidden>
   <section><div id="vergleichsliste"></div></section>
+  </div>
+  <div id="ki_auswertung" class="unterseite" hidden>
+  <div id="auswertung" aria-live="polite"><section><p class="leise">Wird berechnet …</p></section></div>
+  <section id="nutzung" hidden>
+    <h2>Verbrauch heute</h2><p class="fussnote">Zählt die Antworten dieses Werkzeugs. Das Kontingent beim Anbieter kann durch andere Nutzung schon weiter sein. Tokens stehen nur da, wo der Dienst sie meldet. Gratislimit: ungefähr, je Modell.</p>
+    <table><tbody id="nutzwerte"></tbody></table>
+  </section>
   </div>
   <div id="ki_zugaenge" class="unterseite" hidden>
   <section class="nuradmin">
@@ -541,14 +558,6 @@ body.draussen header{display:none}
   <section class="nuradmin">
     <h2>Gesamtdateien</h2><p class="fussnote">PDF, Text und Personenliste jedes Buchs neu zusammenstellen.</p>
     <div class="zeile"><button id="gesamtneu">Gesamtdateien neu erstellen</button></div>
-  </section>
-  <section id="nutzung" hidden>
-    <h2>Verbrauch heute</h2><p class="fussnote">Zählt die Antworten dieses Werkzeugs. Das Kontingent beim Anbieter kann durch andere Nutzung schon weiter sein. Tokens stehen nur da, wo der Dienst sie meldet. Gratislimit: ungefähr, je Modell.</p>
-    <table><tbody id="nutzwerte"></tbody></table>
-  </section>
-  <section id="messung" hidden>
-    <h2>Nähe zu deinen Korrekturen</h2><p class="fussnote">Zeichenvergleich. Aussagekräftig erst ab etwa 20 Seiten aus mehreren Büchern.</p>
-    <table><tbody id="messwerte"></tbody></table>
   </section>
   </div>
   <div id="seitemitglieder">
@@ -1243,7 +1252,7 @@ async function speichere(weiter){
   const a=await post("/korrektur",{buch,seite,text:$("editor").value,basis}).catch(()=>({fehler:"Keine Verbindung: noch nicht gespeichert."}));
   if(a.fassung!==undefined&&!a.ok) return konflikt(a,weiter);
   if(!a.ok){melde(a.fehler||"Das hat nicht geklappt.");return}
-  bearbeiten(false);await zeigeBuch(buch);await ladeMessung();
+  bearbeiten(false);await zeigeBuch(buch);
   if(weiter&&naechstePruefen()) return zurNaechsten();
   await zeigeSeite();
   if(weiter) melde("Gespeichert. In diesem Buch ist nichts mehr zu prüfen.");
@@ -1263,13 +1272,52 @@ $("speichernweiter").onclick=()=>speichere(true);
 $("zupruefen").onclick=zurNaechsten;
 addEventListener("keydown",e=>{if(e.key==="Escape"&&e.target.classList?.contains("info")) e.target.blur()});
 addEventListener("beforeunload",e=>{if(ungespeichert||laedtHoch)e.preventDefault()});
-async function ladeMessung(){
-  const w=Object.entries(await hole("/messung"));
-  $("messung").hidden=!w.length;$("messwerte").replaceChildren();
-  for(const [modell,[mittel,n]] of w){
-    const tr=el("tr",undefined,$("messwerte"));
-    el("td",modell,tr);el("td",(mittel*100).toFixed(1)+" %",tr);el("td",zahl(n)+" S.",tr);
-  }
+const ERGEBNIS={zugriff:"Zugriff verweigert",limit:"Limit erreicht",abgeschnitten:"Antwort abgeschnitten",unlesbar:"Antwort unlesbar",
+  zeitlimit:"Zeit überschritten",keine_verbindung:"Keine Verbindung",dienstfehler:"Fehler beim Dienst",abgebrochen:"Antwort brach ab",
+  angehalten:"Angehalten",programmfehler:"Programmfehler",fehlgeschlagen:"Fehlgeschlagen"};
+const AUFGABE={leser1:"1. Leser",leser2:"2. Leser",schiedsrichter:"Schiedsrichter",tags:"Schlagwörter",vergleich:"Vergleich",test:"Test"};
+const inProzent=x=>x==null?"–":(x*100).toFixed(1).replace(".",",")+"\u00a0%";
+const dauer=s=>s==null?"–":s<90?zahl(s)+" s":zahl(Math.round(s/60))+" min";
+const zeitpunkt=t=>new Date(t).toLocaleString("de-DE",{dateStyle:"short",timeStyle:"short"});
+const buchname=b=>b.split("/").pop();
+// eine Karte mit Überschrift, Erklärung und Tabelle; am Handy wird jede Zeile ein Block
+function tabelle(titel,hinweis,spalten,zeilen,leer){
+  const s=el("section",undefined,$("auswertung"));el("h2",titel,s);
+  if(hinweis) el("p",hinweis,s).className="fussnote";
+  if(!zeilen.length){el("p",leer,s).className="leise";return s}
+  const t=el("table",undefined,s);t.className="werte";
+  const kopf=el("tr",undefined,el("thead",undefined,t));for(const n of spalten) el("th",n,kopf);
+  const rumpf=el("tbody",undefined,t);
+  for(const z of zeilen){const tr=el("tr",undefined,rumpf);
+    z.forEach((wert,i)=>{const td=el("td",undefined,tr);td.dataset.t=spalten[i];wert instanceof Node?td.appendChild(wert):td.textContent=wert})}
+  return s;
+}
+const seitenlink=(b,s)=>{const a=el("a",buchname(b)+" · "+s);a.href="#buch="+encodeURIComponent(b)+"&seite="+encodeURIComponent(s);a.target="_blank";return a};
+async function ladeAuswertung(){
+  const a=await hole("/auswertung");
+  if(!a.modelle) return;
+  $("auswertung").replaceChildren();
+  const genau=a.endergebnis.seiten_korrigiert||0;
+  tabelle("Modelle",genau?"Genauigkeit gegen "+zahl(genau)+" von Hand korrigierte Seiten. Unter 10 Seiten je Modell sagt ein Vergleich wenig.":"Genauigkeit erscheint, sobald du Seiten korrigiert hast. Erfolge und Fehler werden ab jetzt mitgeschrieben.",
+    ["Modell","Zeichen","Namen","Zahlen","Seiten","Erfolg","Zeit je Antwort","Tokens ein / aus"],
+    a.modelle.map(m=>[m.modell+(m.kostenlos?" (kostenlos)":""),inProzent(m.zeichen),inProzent(m.namen),inProzent(m.zahlen),zahl(m.seiten_korrigiert),
+      m.anfragen?inProzent(m.erfolg)+" von "+zahl(m.anfragen):"–",dauer(m.sek_je_antwort),
+      m.tokens_ein||m.tokens_aus?zahl(m.tokens_ein||0)+" / "+zahl(m.tokens_aus||0):"–"]),
+    "Noch hat kein Modell gelesen.");
+  if(a.je_buch.length) tabelle("Genauigkeit je Buch","Nicht jedes Modell liest jede Handschrift gleich gut.",["Buch","Modell","Zeichen","Namen","Zahlen","Seiten"],
+    a.je_buch.map(z=>[buchname(z.buch),z.modell,inProzent(z.zeichen),inProzent(z.namen),inProzent(z.zahlen),zahl(z.seiten_korrigiert)]));
+  const s=a.schiedsrichter;
+  if(s.besser+s.schlechter+s.gleich) tabelle("Schiedsrichter","Korrigierte Seiten, auf denen er die 1. Lesung geändert hat.",["Besser","Schlechter","Gleich gut"],
+    [[zahl(s.besser),zahl(s.schlechter),zahl(s.gleich)]]);
+  tabelle("Zuerst prüfen",a.pruefen_gesamt>a.pruefen.length?"Die "+a.pruefen.length+" unsichersten von "+zahl(a.pruefen_gesamt)+" Seiten.":"Seiten, bei denen die Leser uneinig waren oder etwas auffiel.",
+    ["Seite","Einig","Warnungen"],a.pruefen.map(p=>[seitenlink(p.buch,p.seite),inProzent(p.uebereinstimmung),zahl(p.warnungen)]),"Nichts Auffälliges.");
+  if(a.verwechslungen.length) tabelle("Häufig verlesen","Was in deinen Korrekturen anders steht als im gelesenen Text.",["Gelesen","Richtig","Mal"],
+    a.verwechslungen.map(v=>[v.gelesen,v.richtig,zahl(v.mal)]));
+  const f=a.fehlerliste;
+  tabelle("Fehlgeschlagene Anfragen",f.gesamt>f.fehler.length?"Die letzten "+f.fehler.length+" von "+zahl(f.gesamt)+".":"",["Zeit","Modell","Aufgabe","Seite","Was"],
+    f.fehler.map(z=>{const was=el("span",ERGEBNIS[z.ergebnis]||z.ergebnis);if(z.grund)was.title=z.grund;
+      return [zeitpunkt(z.zeit),z.modell,AUFGABE[z.aufgabe]||"–",z.buch?seitenlink(z.buch,z.seite):"–",was]}),"Bisher keine.");
+  tabelle("Letzte Läufe","",["Start","Dauer","Ergebnis"],a.laeufe.map(l=>[zeitpunkt(l.start),dauer(l.sek),l.ergebnis]),"Seit es das Protokoll gibt, lief noch nichts.");
 }
 for(const [id,nehmen] of [["nehmen",true],["verwerfen",false]])
   $(id).onclick=async()=>{if(await sende("/entscheiden",{buch,seite,nehmen})){await zeigeBuch(buch);await zeigeSeite()}};
@@ -1332,7 +1380,7 @@ function vreiter(welcher){
 }
 $("reiterlauf").onclick=()=>vreiter("lauf");
 $("reiterhoch").onclick=()=>vreiter("hoch");
-const KISEITEN=["aufgaben","modelle","vergleiche","zugaenge"];
+const KISEITEN=["aufgaben","modelle","vergleiche","auswertung","zugaenge"];
 function reiter(welcher,weich){
   for(const k of $("snav").querySelectorAll("button")){
     if(k.dataset.s!==welcher){k.removeAttribute("aria-current");continue}
@@ -1347,6 +1395,7 @@ function reiter(welcher,weich){
   for(const n of ["einrichtung","mitglieder","konto"]) $("seite"+n).hidden=n!==welcher;
   if(welcher==="mitglieder") ladeMitglieder();
   if(welcher==="vergleiche"&&ki) zeichneVergleiche();
+  if(welcher==="auswertung") ladeAuswertung();
 }
 for(const k of $("snav").querySelectorAll("button")) k.onclick=()=>reiter(k.dataset.s,true);
 // ---- KI-Zugänge und Aufgaben ----
@@ -2311,7 +2360,7 @@ addEventListener("hashchange",()=>location.reload());
   $("zuverwalten").hidden=ich.rolle!=="admin"&&!ich.hochladen;
   if(ich.rolle==="admin") ladePlan();
   else $("verbrauch").hidden=true;
-  ladeMessung();takt();
+  takt();
   const namen=await ladeBuecher(), zuletzt=gemerkt("buch");
   const ziel=new URLSearchParams(location.hash.slice(1)), zb=ziel.get("buch");
   if(zb&&namen.includes(zb)){history.replaceState(null,"",location.pathname+location.search);springe(zb,ziel.get("seite"))}

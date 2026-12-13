@@ -6,7 +6,7 @@ python kb.py bewerten        Modelle gegen deine Korrekturen messen
 python kb.py selbsttest
 Fertige Schritte werden uebersprungen: nach Abbruch einfach neu starten.
 """
-import itertools, base64, csv, difflib, io, json, os, re, shutil, sys, textwrap, threading, time
+import itertools, base64, contextlib, csv, difflib, io, json, os, re, shutil, sys, textwrap, threading, time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -367,6 +367,30 @@ def verbrauch(modell=None, **mess):
         return tag
 
 
+# ---- Protokoll: eine Zeile je KI-Anfrage und je Lauf. Nie Seitentexte, nie Keys ----
+_wofuer = threading.local()
+
+
+@contextlib.contextmanager
+def wofuer(**felder):
+    """Wofuer die Anfragen darin gestellt werden (Aufgabe, Buch, Seite)."""
+    alt = getattr(_wofuer, "felder", {})
+    _wofuer.felder = {**alt, **felder}
+    try:
+        yield
+    finally:
+        _wofuer.felder = alt
+
+
+def protokolliere(art, **felder):
+    zeile = {"zeit": datetime.now().isoformat(timespec="seconds"), "art": art, **getattr(_wofuer, "felder", {}), **felder}
+    try:
+        with _sperre, open(DATEN / "protokoll.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(zeile, ensure_ascii=False) + "\n")
+    except OSError as e:  # ein volles Laufwerk darf den Lauf nicht wegen des Protokolls anhalten
+        print(f"    Protokoll: {e}")
+
+
 def api_key():
     k = os.environ.get("OMNIROUTE_API_KEY")
     if not k and os.name == "nt":  # frisch gesetzte Benutzervariable ohne Neustart
@@ -483,12 +507,19 @@ def frage_eins(modell, prompt, bild, kontingent=False, versuche=5):
         body.update(stream=True, stream_options={"include_usage": True})
     grund = ""
     for versuch in range(versuche):
+        t0, u = time.time(), {}
+
+        def merke(ergebnis, fehler=""):
+            protokolliere("anfrage", modell=modell, versuch=versuch + 1, ergebnis=ergebnis, sek=round(time.time() - t0, 1),
+                          ein=u.get("prompt_tokens", 0), aus=u.get("completion_tokens", 0), **({"grund": fehler[:200]} if fehler else {}))
+
         try:
-            t0 = time.time()
             r = requests.post(url + "/chat/completions", json=body, headers=kopf, stream=body["stream"], timeout=7200 if lokal(modell) else 900)  # grosse lokale Modelle sind langsam
             if r.status_code in (401, 403):
+                merke("zugriff", f"HTTP {r.status_code}")
                 sys.exit(f"{modell}: Zugriff verweigert ({r.status_code}), Key unter Einstellungen pruefen")
             if kontingent and r.status_code in (402, 429, 503):
+                merke("limit", f"HTTP {r.status_code}")
                 voll += 1
                 if voll == 2:
                     return None
@@ -501,14 +532,28 @@ def frage_eins(modell, prompt, bild, kontingent=False, versuche=5):
             verbrauch(modell, ein=u.get("prompt_tokens", 0), aus=u.get("completion_tokens", 0), sek=time.time() - t0)
             wahl = antwort["choices"][0]
             if wahl.get("finish_reason") == "length":
+                merke("abgeschnitten")
                 raise SeiteUnlesbar(f"{modell}: Antwort abgeschnitten")
             text = wahl["message"]["content"]
-            return {"eintraege": [{"text": text.strip()}]} if nur_text(modell) else parse(text)
+            gelesen = {"eintraege": [{"text": text.strip()}]} if nur_text(modell) else parse(text)
+            merke("ok")
+            return gelesen
+        except SeiteUnlesbar:
+            raise
         except (requests.RequestException, ValueError, KeyError) as e:
+            merke("keine_verbindung" if isinstance(e, requests.ConnectionError)
+                  else "zeitlimit" if isinstance(e, requests.Timeout)
+                  else "dienstfehler" if isinstance(e, requests.HTTPError)
+                  else "abgebrochen" if isinstance(e, requests.exceptions.ChunkedEncodingError) or str(e) == "Antwort brach ab"
+                  else "unlesbar" if isinstance(e, (ValueError, KeyError))
+                  else "keine_verbindung", str(e))
             print(f"    {modell} Versuch {versuch + 1}: {e}")
             grund = "keine Verbindung" if isinstance(e, requests.ConnectionError) else str(e)[:200]
             if versuch + 1 < versuche:
                 warte(15 * 2 ** versuch)
+        except Exception as e:  # "Anhalten" mitten in der Antwort, oder ein Fehler in diesem Programm
+            merke("angehalten" if type(e).__name__ == "Abbruch" else "programmfehler", str(e))
+            raise
     sys.exit(f"{modell} antwortet nicht (Kontingent leer?). Später neu starten, Fertiges bleibt erhalten. Grund: {grund}")
 
 
@@ -791,7 +836,8 @@ def zweitleser_pruefen(buch, scans):
 
     def lies(m, name, scan, seite, bild, zweck):
         melde(schritt=3, text=f"{zweck} ({m})", buch=buch, seite=name, bild=bild)
-        return klartext(frage_eins(m, prompt_fuer(buch, titel, profil, scan, seite), bild, versuche=1))
+        with wofuer(aufgabe="vergleich", buch=buch, seite=name):
+            return klartext(frage_eins(m, prompt_fuer(buch, titel, profil, scan, seite), bild, versuche=1))
 
     seiten, soll, korr = [], {}, 0
     for name in probenamen(buch, scans):
@@ -873,7 +919,8 @@ def modelltest(modell):
     start, text, fehler = time.time(), "", ""
     try:
         prompt = prompt_fuer(buch, buch.split("/")[-1], INFO[buch].get("profil", "kirchenbuch"), scan.name, seite)
-        text = klartext(frage_eins(modell, prompt, bild, versuche=1))
+        with wofuer(aufgabe="test", buch=buch, seite=name):
+            text = klartext(frage_eins(modell, prompt, bild, versuche=1))
     except (SystemExit, Exception) as e:
         fehler = str(e)[:300]
     nachher = verbrauch().get(modell, {})
@@ -920,7 +967,9 @@ def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
                     melde(schritt=2 + i, text=f"{'Erste' if i == 0 else 'Zweite'} Lesung ({m})", **info_)
                     roh.parent.mkdir(exist_ok=True)
                     ohne = [x["modell"] for x in lesungen]
-                    d = frage(m, prompt, bild, ohne=ohne, ersatz=ersatz(("leser1", "leser2")[i]))
+                    aufgabe = ("leser1", "leser2")[i]
+                    with wofuer(aufgabe=aufgabe, buch=buch, seite=name):
+                        d = frage(m, prompt, bild, ohne=ohne, ersatz=ersatz(aufgabe))
                     roh.write_text(json.dumps({"modell": m, **d}, ensure_ascii=False, indent=1), encoding="utf-8")
                 lesungen.append(json.loads(roh.read_text(encoding="utf-8")))
             if bis is not None:
@@ -946,9 +995,10 @@ def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
                 gleich, schwelle = 1 - fehlt / max(gesamt, 1), 0.5 if richter else 0
             if richter and gleich is not None and gleich < schwelle:
                 melde(schritt=4, text="Schiedsrichter", **info_)
-                d = frage(richter, prompt + "\n\nZwei Lesungen weichen ab. Entscheide anhand des Bildes; "
-                          "wo du nicht sicher bist, trage das Wort in \"unsicher\" ein.\nLesung A:\n" +
-                          klartext(lesungen[0]) + "\n\nLesung B:\n" + klartext(lesungen[1]), bild, ersatz=ersatz("schiedsrichter"))
+                with wofuer(aufgabe="schiedsrichter", buch=buch, seite=name):
+                    d = frage(richter, prompt + "\n\nZwei Lesungen weichen ab. Entscheide anhand des Bildes; "
+                              "wo du nicht sicher bist, trage das Wort in \"unsicher\" ein.\nLesung A:\n" +
+                              klartext(lesungen[0]) + "\n\nLesung B:\n" + klartext(lesungen[1]), bild, ersatz=ersatz("schiedsrichter"))
             melde(schritt=5, text="Plausibilitaet pruefen und speichern", **info_)
             warn = pruefe(d["eintraege"], titel)
             if ang:
@@ -1147,6 +1197,8 @@ def bewerten():
 
 
 def selbsttest():
+    global protokolliere, verbrauch
+    echt_protokoll, protokolliere = protokolliere, lambda art, **kw: None
     # stueckweise Antwort: zusammensetzen und mitzaehlen
     global zaehle
     stand, alt = [], zaehle
@@ -1242,6 +1294,21 @@ def selbsttest():
     assert frage(verbraucht, "", b"", ersatz=ersatz("leser1"))["modell"] == "lmstudio:n"
     frage_eins = echt2
     _leer.clear()
+    # Protokoll: jede Anfrage mit ihrem Ausgang, mit dem Zweck, fuer den sie gestellt wurde
+    gemerkt, echt3 = [], (protokolliere, verbrauch, requests.post)
+    protokolliere = lambda art, **kw: gemerkt.append({**getattr(_wofuer, "felder", {}), **kw})
+    verbrauch = lambda *a, **kw: {}
+    for ende, inhalt in (("stop", '{"eintraege": []}'), ("length", ""), ("stop", "kein JSON")):
+        antwort = {"choices": [{"finish_reason": ende, "message": {"content": inhalt}}]}
+        requests.post = lambda url, **kw: type("R", (), {"status_code": 200, "headers": {}, "json": lambda s: antwort,
+                                                         "raise_for_status": lambda s: None})()
+        try:
+            with wofuer(aufgabe="leser1"):
+                frage_eins(neu + ":m", "", b"", versuche=1)
+        except (SystemExit, SeiteUnlesbar):
+            pass
+    protokolliere, verbrauch, requests.post = echt3
+    assert [(g["ergebnis"], g["aufgabe"]) for g in gemerkt] == [("ok", "leser1"), ("abgeschnitten", "leser1"), ("unlesbar", "leser1")], gemerkt
     dienst_entfernen(neu)
     assert neu not in alle_dienste() and not einst["rollen"]
     einst.clear()
@@ -1270,6 +1337,7 @@ def selbsttest():
                 assert pdf[int(z[:10]):].startswith(b"%d 0 obj" % (i + 1))
     AUS, BUECHER = alt
     register.selbsttest()
+    protokolliere = echt_protokoll
     print("ok")
 
 

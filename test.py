@@ -64,7 +64,7 @@ def pruefe_mcp(basis, admin, mitglied, sende, ziel):
     assert rpc(s, "tools/list", Origin="http://boese.example").status_code == 403
     assert rpc(s, "initialize", {"protocolVersion": "2025-03-26"}).json()["result"]["protocolVersion"] == "2025-03-26"
     assert rpc(s, "notifications/initialized", nr=None).status_code == 202
-    assert [w["name"] for w in rpc(s, "tools/list").json()["result"]["tools"]] == ["buecher", "suche", "seite", "scan"]
+    assert [w["name"] for w in rpc(s, "tools/list").json()["result"]["tools"]] == ["buecher", "suche", "seite", "scan", "statistik", "fehler"]
 
     def ruf(name, **a):
         return rpc(s, "tools/call", {"name": name, "arguments": a}).json()["result"]
@@ -77,6 +77,14 @@ def pruefe_mcp(basis, admin, mitglied, sende, ziel):
     assert d["von_hand_geprueft"] and "Meier" in d["text"] and d["quelle"]["haelfte"] == "links", d
     assert ruf("scan", **ziel)["content"][0]["mimeType"] == "image/jpeg"
     assert ruf("seite", buch="../..", seite="x")["isError"]
+    # Auswertung: die Anfragen des Laufs stehen im Protokoll, die Korrektur liefert die Genauigkeit
+    a = lies("statistik")
+    assert sum(m["ok"] for m in a["modelle"]) >= 22 and all(m["erfolg"] == 1 for m in a["modelle"] if m["anfragen"]), a["modelle"]
+    assert a["endergebnis"]["seiten_korrigiert"] == 1 and a["je_buch"] and a["laeufe"][0]["ergebnis"] == "Fertig", a
+    assert lies("statistik", buch=ziel["buch"])["modelle"] and ruf("statistik", buch="../..")["isError"]
+    assert lies("fehler")["gesamt"] == 0
+    assert admin.get(basis + "/auswertung", timeout=60).json()["fehlerliste"]["gesamt"] == 0
+    assert mitglied.get(basis + "/auswertung", timeout=20).status_code == 403
     assert sende("/mcp-schluessel", {"an": False}).ok and rpc(s, "tools/list").status_code == 401
 
 

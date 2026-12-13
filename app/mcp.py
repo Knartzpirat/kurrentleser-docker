@@ -1,4 +1,4 @@
-"""Lesender Zugang fuer KI-Assistenten (Model Context Protocol ueber HTTP): suchen, Seiten lesen, Scan ansehen.
+"""Lesender Zugang fuer KI-Assistenten (Model Context Protocol ueber HTTP): suchen, Seiten lesen, Scan ansehen, Auswertung.
 
 Angemeldet wird mit einem eigenen Schluessel, den der Admin erzeugt und jederzeit abschalten kann.
 Geschrieben wird hierueber nichts. Zurueck gehen nur JSON-Antworten, es bleibt keine Sitzung offen.
@@ -9,6 +9,7 @@ from urllib.parse import quote
 from PIL import Image
 
 import ablage
+import auswertung
 import kb
 
 VERSION = "2025-06-18"
@@ -62,6 +63,14 @@ WERKZEUGE = [
     _werkzeug("seite", "Eine Seite ganz: Text, einzelne Eintraege mit Personen, Stand der Pruefung und Quellenangabe mit Link.",
               SEITE, ["buch", "seite"]),
     _werkzeug("scan", "Das Originalbild einer Seite, um eine Lesung zu pruefen.", SEITE, ["buch", "seite"]),
+    _werkzeug("statistik", "Wie gut und schnell die Modelle lesen, um Empfehlungen zu geben: je Modell und Buch die Genauigkeit "
+              "gegen Korrekturen von Hand (Zeichen, grossgeschriebene Woerter wie Namen, Zahlen; 0 bis 1), Erfolgsquote, "
+              "Fehlerarten, Zeit und Tokens je Antwort, Nutzen des Schiedsrichters, haeufige Verwechslungen, Seiten zum Pruefen "
+              "und letzte Laeufe. Die 'hinweise' im Ergebnis beachten und die Seitenzahl bei jeder Empfehlung nennen.",
+              {"buch": _text("nur dieses Buch")}),
+    _werkzeug("fehler", "Fehlgeschlagene KI-Anfragen, neueste zuerst, je 50.",
+              {"modell": _text("nur dieses Modell, Name wie in 'statistik'"),
+               "ab": {"type": "integer", "description": "Eintraege ueberspringen"}}),
 ]
 
 
@@ -125,6 +134,17 @@ def _scan(a, basis):
     return [{"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(puffer.getvalue()).decode()}]
 
 
+def _statistik(a, basis):
+    buch = a.get("buch")
+    if buch and buch not in kb.BUECHER:
+        raise ValueError("unbekanntes Buch")
+    return auswertung.statistik(buch or None)
+
+
+def _fehler(a, basis):
+    return auswertung.fehler(a.get("modell") or None, max(0, int(a.get("ab") or 0)))
+
+
 def antworte(q, basis):
     """Eine JSON-RPC-Nachricht beantworten; None fuer Mitteilungen, auf die nichts zurueckgeht."""
     if "id" not in q:
@@ -141,7 +161,7 @@ def antworte(q, basis):
         return ok({"tools": WERKZEUGE})
     if methode != "tools/call":
         return fehler(-32601, "unbekannte Methode")
-    werkzeug = {"buecher": _buecher, "suche": _suche, "seite": _seite, "scan": _scan}.get(p.get("name"))
+    werkzeug = {"buecher": _buecher, "suche": _suche, "seite": _seite, "scan": _scan, "statistik": _statistik, "fehler": _fehler}.get(p.get("name"))
     if not werkzeug:
         return fehler(-32602, "unbekanntes Werkzeug")
     try:

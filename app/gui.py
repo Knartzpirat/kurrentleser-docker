@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from PIL import Image
 
 import ablage
+import auswertung
 import hochladen
 import kb
 import konten
@@ -20,7 +21,7 @@ BIND = os.environ.get("KL_BIND", "127.0.0.1")
 PARALLEL = max(1, int(os.environ.get("KL_PARALLEL") or 3))
 # Laeufe, Schluessel, Kosten und Konten verwaltet nur der Admin
 MITGLIED_DARF = {"/korrektur", "/tags", "/passwort", "/abmelden"}
-NUR_ADMIN_LESEN = {"/ki", "/vergleich", "/seitenwahl", "/mitglieder", "/dienste", "/modelle"}
+NUR_ADMIN_LESEN = {"/auswertung", "/ki", "/vergleich", "/seitenwahl", "/mitglieder", "/dienste", "/modelle"}
 DOWNLOADS = {"pdf": ("buch.pdf", "application/pdf"), "text": ("buch.md", "text/markdown; charset=utf-8"),
              "personen": ("personen.csv", "text/csv; charset=utf-8")}
 
@@ -110,6 +111,8 @@ def starte(arbeit):
     kb._leer.clear()
 
     def rahmen():
+        start = time.time()
+        kb.protokolliere("lauf_start")
         try:
             arbeit()
             status["text"] = "Fertig"
@@ -118,6 +121,7 @@ def starte(arbeit):
         except (SystemExit, Exception) as e:  # kb bricht mit sys.exit und Klartext ab
             status["text"] = f"Gestoppt: {e}"
         log(status["text"])
+        kb.protokolliere("lauf", ergebnis=status["text"][:300], sek=round(time.time() - start))
         status["laeuft"] = False
 
     threading.Thread(target=rahmen, daemon=True).start()
@@ -603,8 +607,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.antwort(puffer.getvalue(), "image/jpeg")
             elif u.path == "/ki":
                 self.antwort(ki_stand())
-            elif u.path == "/messung":
-                self.antwort(kb.messwerte())
+            elif u.path == "/auswertung":
+                self.antwort({**auswertung.statistik(), "fehlerliste": auswertung.fehler(anzahl=20)})
             elif u.path == "/seite":
                 self.antwort(seite(*self.ziel(q)))
             elif u.path in ("/scan", "/pdf"):

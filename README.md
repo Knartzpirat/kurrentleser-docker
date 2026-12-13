@@ -74,6 +74,7 @@ Tests besteht, wird als Image veröffentlicht.
 | **Aufgaben** | 1. Leser, 2. Leser, Schiedsrichter, Schlagwörter, je mit Ersatzmodell, wenn ein Kontingent leer ist |
 | **Modelle** | Alles, was deine Dienste anbieten, mit Suche, „Testen“ und Favoriten |
 | **Vergleiche** | Wer je Buch am besten las; mehrere Bücher auf einmal entscheiden |
+| **Auswertung** | Genauigkeit gegen deine Korrekturen, Erfolg, Tempo und Fehler je Modell; unsichere Seiten zuerst |
 | **Zugänge** | Adressen und API-Keys, auch die Anleitung für LM Studio |
 
 - Der **Stern** neben einem Modell stellt es in jeder Auswahl nach oben.
@@ -141,6 +142,7 @@ ebenfalls zulassen).
 <summary><b>Zugang für KI-Assistenten (MCP)</b></summary>
 
 Claude und andere Programme mit MCP können die Seiten durchsuchen, lesen und die Scans ansehen, aber nichts ändern.
+Über `statistik` und `fehler` sehen sie auch die Auswertung und können empfehlen, welches Modell welches Buch lesen soll.
 
 1. Als Admin unter **Einstellungen → Zugang für KI-Assistenten** einen Schlüssel erzeugen.
 2. Den angezeigten Befehl (`claude mcp add …`) einmal am PC ausführen. Der Schlüssel wird nur dabei angezeigt.
