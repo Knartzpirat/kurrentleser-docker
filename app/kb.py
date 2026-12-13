@@ -502,9 +502,11 @@ def frage_eins(modell, prompt, bild, kontingent=False, versuche=5):
     body = {"model": name, "stream": False, "max_tokens": 16000, "messages": [{"role": "user", "content": inhalt}]}
     if dienst == "lmstudio":
         lmstudio_laden(name, url, kopf)
-        body["reasoning_effort"] = "none"  # langes "Nachdenken" kostet lokal Minuten je Seite
+        if not nur_text(modell):  # OCR-Modelle denken nicht nach, LM Studio warnt sonst bei jeder Anfrage
+            body["reasoning_effort"] = "none"  # langes "Nachdenken" kostet lokal Minuten je Seite
     if lokal(modell) and nur_text(modell):
-        body["max_tokens"] = 6000  # eine Seite braucht rund 1000; wer mehr schreibt, haengt in einer Wiederholung
+        # eine Seite braucht 500 bis 2700; wer mehr schreibt, haengt in einer Wiederholung (mit wenig Zufall seltener)
+        body.update(max_tokens=4000, temperature=0.2, top_p=0.9)
     if lokal(modell):  # lokal dauert eine Seite Minuten: die Antwort stueckweise holen und den Stand zeigen
         body.update(stream=True, stream_options={"include_usage": True})
     grund = ""
@@ -1393,7 +1395,8 @@ def selbsttest():
 
     protokolliere, requests.post = lambda art, **kw: None, schleife
     assert frage_eins(neu + ":ocr", "", b"")["eintraege"] == [{"text": "Anna"}]
-    assert [k.get("repeat_penalty") for k in koerper] == [None, 1.1] and koerper[0]["max_tokens"] == 6000, koerper
+    assert [k.get("repeat_penalty") for k in koerper] == [None, 1.1] and koerper[0]["max_tokens"] == 4000, koerper
+    assert koerper[0]["temperature"] == 0.2 and "reasoning_effort" not in koerper[0], koerper
     protokolliere, verbrauch, requests.post = echt3
     assert [(g["ergebnis"], g["aufgabe"]) for g in gemerkt] == [("ok", "leser1"), ("abgeschnitten", "leser1"), ("unlesbar", "leser1")], gemerkt
     dienst_entfernen(neu)
