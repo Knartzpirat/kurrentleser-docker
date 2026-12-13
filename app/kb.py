@@ -579,8 +579,8 @@ def klartext(d):
 
 
 def unterschiede(a, b):
-    """Zwei Lesungen wortweise: [[1. Leser, None]] wo sie gleich sind, sonst [1. Leser, 2. Leser]; Satzzeichen und
-    Gross/klein zaehlen nicht."""
+    """Zwei Lesungen wortweise: [1. Leser, None] wo nichts zu zeigen ist, sonst [1. Leser, 2. Leser] ("" = fehlt,
+    True = nur markieren). Satzzeichen, Gross/klein und blosses Umstellen (Spalten anders herum gelesen) zaehlen nicht."""
     def woerter(text):
         liste = []  # [Text mit Leerraum danach, Vergleichsform]
         for t in re.findall(r"\S+\s*", re.sub(r"[¬=-][ \t]*\n\s*", "", text)):
@@ -591,10 +591,50 @@ def unterschiede(a, b):
                 liste[-1][0] += t
         return liste
     x, y = woerter(a), woerter(b)
+    ops = difflib.SequenceMatcher(None, [w[1] for w in x], [w[1] for w in y], autojunk=False).get_opcodes()
+    # umgestellt: mindestens zwei Woerter in Folge, die der andere nur an anderer Stelle hat
+    offen_x = {i for art, i1, i2, _, _ in ops if art != "equal" for i in range(i1, i2)}
+    offen_y = {j for art, _, _, j1, j2 in ops if art != "equal" for j in range(j1, j2)}
+    weg_x, weg_y = set(), set()
+    while True:
+        fx = [w[1] if i in offen_x - weg_x else ("x", i) for i, w in enumerate(x)]
+        fy = [w[1] if j in offen_y - weg_y else ("y", j) for j, w in enumerate(y)]
+        m = difflib.SequenceMatcher(None, fx, fy, autojunk=False).find_longest_match()
+        if m.size < 2:
+            break
+        weg_x.update(range(m.a, m.a + m.size))
+        weg_y.update(range(m.b, m.b + m.size))
+    # einzelne umgestellte Woerter erst ab 4 Zeichen (kurze Zahlen kommen zu oft zufaellig doppelt vor)
+    frei = {}
+    for j in sorted(offen_y - weg_y):
+        frei.setdefault(y[j][1], []).append(j)
+    for i in sorted(offen_x - weg_x):
+        if len(x[i][1]) >= 4 and frei.get(x[i][1]):
+            weg_x.add(i)
+            weg_y.add(frei[x[i][1]].pop(0))
+    # anders gelesen und an anderer Stelle: aehnliche Woerter gehoeren zusammen (Buchbinder / Buschbinder)
+    paar = {}
+    for i in sorted(offen_x - weg_x):
+        rest = {y[j][1]: j for j in sorted(offen_y - weg_y, reverse=True) if len(y[j][1]) >= 4}
+        nah = len(x[i][1]) >= 4 and difflib.get_close_matches(x[i][1], rest, 1, 0.75)
+        if nah:
+            paar[i] = y[rest[nah[0]]][0].strip()
+            weg_y.add(rest[nah[0]])
+
     teile_ = []
-    for art, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [w[1] for w in x], [w[1] for w in y], autojunk=False).get_opcodes():
-        eins = "".join(w[0] for w in x[i1:i2])
-        teile_.append([eins, None if art == "equal" else "".join(w[0] for w in y[j1:j2]).strip()])
+    for art, i1, i2, j1, j2 in ops:
+        if art == "equal":
+            teile_.append(["".join(w[0] for w in x[i1:i2]), None])
+            continue
+        zwei = "".join(y[j][0] for j in range(j1, j2) if j not in weg_y).strip()
+        # Art je Wort: None = nichts zeigen, "" = ohne Gegenstueck, sonst die Nummer des Worts mit Gegenstueck
+        arten = lambda i: None if i in weg_x else i if i in paar else ""
+        stuecke = [(art, "".join(x[i][0] for i in g)) for art, g in itertools.groupby(range(i1, i2), arten)]
+        letztes = max((n for n, (art, _) in enumerate(stuecke) if art == ""), default=None)
+        for n, (art, eins) in enumerate(stuecke):
+            teile_.append([eins, None if art is None else paar[art] if art != "" else zwei if n == letztes or not zwei else True])
+        if letztes is None and zwei:
+            teile_.append(["", zwei])
     return teile_
 
 
@@ -1017,7 +1057,8 @@ def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
                 melde(schritt=4, text="Schiedsrichter", **info_)
                 with wofuer(aufgabe="schiedsrichter", buch=buch, seite=name):
                     d = frage(richter, prompt + "\n\nZwei Lesungen weichen ab. Entscheide anhand des Bildes; "
-                              "wo du nicht sicher bist, trage das Wort in \"unsicher\" ein.\nLesung A:\n" +
+                              "wo du nicht sicher bist, trage das Wort in \"unsicher\" ein. "
+                              "Angaben, die nur eine der beiden Lesungen hat, uebernimm, wenn sie auf dem Bild stehen.\nLesung A:\n" +
                               klartext(lesungen[0]) + "\n\nLesung B:\n" + klartext(lesungen[1]), bild, ersatz=ersatz("schiedsrichter"))
             melde(schritt=5, text="Plausibilitaet pruefen und speichern", **info_)
             warn = pruefe(d["eintraege"], titel)
@@ -1360,6 +1401,8 @@ def selbsttest():
     protokolliere = echt_protokoll
     u = unterschiede("Anna Meyer, getauft\nden 3 May", "anna Meier getauft den 3 May 1801")
     assert [(a.strip(), b) for a, b in u] == [("Anna", None), ("Meyer,", "Meier"), ("getauft\nden 3 May", None), ("", "1801")], u
+    u = unterschiede("Nr 8 Maerz 17 Kirchhatten Anna Buchbinder Witwe", "Nr 8 Anna Buschbinder Witwe Maerz 17 Kirchhatten")
+    assert [(a.strip(), b) for a, b in u if b is not None] == [("Buchbinder", "Buschbinder")], u
     print("ok")
 
 

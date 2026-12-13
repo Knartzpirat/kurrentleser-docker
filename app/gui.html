@@ -1106,6 +1106,7 @@ function zeigeUnterschiede(d){
     if(zwei===null){ziel.append(eins);continue}
     const wort=eins.trimEnd();
     if(wort) el("mark",wort,ziel);
+    if(zwei===true){ziel.append(eins.slice(wort.length));continue}
     const anderes=el("span",undefined,ziel);anderes.className="zweit";
     const worte=zwei.split(/\s+/).filter(x=>x);
     anderes.textContent=(wort?" ":"")+"⟨"+(!worte.length?"fehlt":worte.length>12?"+ "+zahl(worte.length)+" Wörter":worte.join(" "))+"⟩";
@@ -1114,7 +1115,7 @@ function zeigeUnterschiede(d){
   }
   const wer=d.lesungen.slice(0,2).map(l=>anzeige(l.modell));
   $("herkunft").hidden=false;
-  $("herkunft").textContent="Gelb: 1. Leser ("+wer[0]+"). ⟨blau⟩: so las es der 2. Leser ("+wer[1]+")."
+  $("herkunft").textContent="Gelb: 1. Leser ("+wer[0]+"). ⟨blau⟩: so las es der 2. Leser ("+wer[1]+"). Nur umgestellte Wörter sind nicht markiert."
     +(aktuell!==d.lesungen[0].text?" Der gespeicherte Text weicht von der 1. Lesung ab.":"");
 }
 async function zeigeSeite(){
