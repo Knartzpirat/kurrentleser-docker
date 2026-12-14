@@ -157,6 +157,7 @@ def durchlauf():
             Image.new("L", (400, 600), 255).save(kb.QUELLE / "Ort/Buch/s.jpg")
             kb.requests.post, kb.INFO = post, {"Ort/Buch": {"doppelt": {"s.jpg": False}}}
             kb.einst.clear()
+            kb.einst["dienste"] = {"omniroute": {"key": "attrappe"}}  # nie den echten Key aus Umgebung oder Registry
             refs = [("Ort/Buch", "s_e", soll)]
             rollen = {r: {"dienst": "omniroute", "modell": m} for r, m in
                       (("leser1", "a"), ("leser2", "b"), ("schiedsrichter", "s"))}
