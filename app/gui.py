@@ -21,7 +21,7 @@ BIND = os.environ.get("KL_BIND", "127.0.0.1")
 PARALLEL = max(1, int(os.environ.get("KL_PARALLEL") or 3))
 # Laeufe, Schluessel, Kosten und Konten verwaltet nur der Admin
 MITGLIED_DARF = {"/korrektur", "/tags", "/passwort", "/abmelden"}
-NUR_ADMIN_LESEN = {"/auswertung", "/ki", "/vergleich", "/seitenwahl", "/mitglieder", "/dienste", "/modelle"}
+NUR_ADMIN_LESEN = {"/auswertung", "/ki", "/vergleich", "/seitenwahl", "/tests", "/mitglieder", "/dienste", "/modelle"}
 DOWNLOADS = {"pdf": ("buch.pdf", "application/pdf"), "text": ("buch.md", "text/markdown; charset=utf-8"),
              "personen": ("personen.csv", "text/csv; charset=utf-8")}
 
@@ -624,8 +624,10 @@ class Handler(BaseHTTPRequestHandler):
                 if buch not in buecher():
                     raise ValueError("unbekanntes Buch")
                 p = kb.einst.get("proben", {}).get(buch, {})
-                self.antwort({"seiten": kb.seitennamen(buch), "gewaehlt": p.get("seiten", []), "entscheider": p.get("entscheider", ""),
+                self.antwort({"seiten": kb.seitennamen(buch), "tests": kb.tests_zahl(buch), "gewaehlt": p.get("seiten", []), "entscheider": p.get("entscheider", ""),
                               "teilnehmer": kb.kandidaten(), "richter": kb.wahl("schiedsrichter", kb.SCHIEDSRICHTER)})
+            elif u.path == "/tests":
+                self.antwort(kb.tests_laden(*self.ziel(q)))
             elif u.path == "/probebild":
                 buch, name = self.ziel(q)
                 stamm, kurz = name.rsplit("_", 1)
@@ -712,11 +714,17 @@ class Handler(BaseHTTPRequestHandler):
                 kb.zweitleser_festlegen(str(q.get("buch", "")), str(q.get("modell", "")))
             elif self.path == "/proben":
                 kb.proben_speichern(str(q.get("buch", "")), q.get("seiten"), q.get("entscheider"))
-            elif self.path in ("/pruefung", "/modelltest"):
+            elif self.path in ("/pruefung", "/modelltest", "/urteil"):
                 if status["laeuft"]:
                     raise ValueError("erst den laufenden Auftrag abwarten")
                 if self.path == "/pruefung":
                     kb.pruefung_speichern(q)
+                elif self.path == "/urteil":
+                    seite_ = self.ziel(q)
+                    if len(kb.tests_laden(*seite_)["tests"]) < 2:
+                        raise ValueError("zum Vergleichen braucht die Seite mindestens zwei Tests")
+                    kb.nur_gratis = False
+                    starte(lambda: kb.urteil(*seite_))
                 else:
                     modell = str(q.get("modell", ""))
                     if not kb.bekanntes_modell(modell):

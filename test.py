@@ -38,7 +38,7 @@ class Attrappe(BaseHTTPRequestHandler):
         time.sleep(1)  # so lange "denkt" das Modell
         if q["model"] in KAPUTT:
             return self.antwort(200, {"choices": [{"finish_reason": "length", "message": {"content": ""}}]})
-        inhalt = {"eintraege": [{"text": "Anna Meyer", "personen": [{"name": "Anna Meyer", "rolle": "x"}]}], "tags": ["Meyer", "Taufen"]}
+        inhalt = {"eintraege": [{"text": "Anna Meyer", "personen": [{"name": "Anna Meyer", "rolle": "x"}]}], "tags": ["Meyer", "Taufen"], "bester": 2, "grund": "passt"}
         self.antwort(200, {"choices": [{"message": {"content": json.dumps(inhalt)}}], "usage": {}})
 
 
@@ -227,7 +227,7 @@ def main():
             assert mitglied.get(basis + "/buecher", timeout=20).ok
             for pfad in ("/mitglieder",):
                 assert mitglied.get(basis + pfad, timeout=20).status_code == 403, pfad
-            for pfad in ("/start", "/neu", "/quelle", "/plan", "/weiterlesen", "/reihe", "/einladen", "/entfernen", "/postausgang", "/entscheiden"):
+            for pfad in ("/start", "/neu", "/quelle", "/plan", "/weiterlesen", "/reihe", "/einladen", "/entfernen", "/postausgang", "/entscheiden", "/urteil", "/modelltest"):
                 assert sende(pfad, {}, mitglied).status_code == 403, pfad
             gespeichert = json.loads((t / "config" / "konten.json").read_text(encoding="utf-8"))
             assert PASSWORT not in json.dumps(gespeichert) and token not in json.dumps(gespeichert)
@@ -409,6 +409,17 @@ def main():
             warte()
             x = hole("/ki").json()["tests"]["lmstudio:leser-a"]
             assert (x["buch"], x["name"], x["fehler"]) == (gpu_buch, "Bild_9_l", "") and x["text"] and x["eintraege"], x
+            # Verlauf je Seite: zaehlen, vergleichen, Urteil erst ab zwei Tests
+            wo = {"buch": gpu_buch, "seite": "Bild_9_l"}
+            assert sende("/urteil", wo).status_code == 400
+            assert sende("/modelltest", {**probe, "modell": "lmstudio:leser-b"}).ok
+            warte()
+            assert hole("/seitenwahl", params={"buch": gpu_buch}).json()["tests"] == {"Bild_9_l": 2}
+            assert sende("/urteil", wo).ok
+            warte()
+            d = hole("/tests", params=wo).json()
+            assert [t["modell"] for t in d["tests"]] == ["lmstudio:leser-a", "lmstudio:leser-b"], d
+            assert (d["urteil"]["bester"], d["urteil"]["grund"], d["urteil"]["anzahl"]) == (1, "passt", 2), d["urteil"]
 
             # taeglicher Lauf: faellig setzen und den Planer arbeiten lassen
             assert sende("/plan", {"an": True, "zeit": "25:00", "buecher": [gpu_buch]}).status_code == 400

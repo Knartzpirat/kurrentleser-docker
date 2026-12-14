@@ -17,7 +17,7 @@
 
 ## 3. Anbindung
 `POST {url}/chat/completions` (OpenAI-Format) für OmniRoute, LM Studio, Ollama und direkte Keys. Bild als data-URL,
-`max_tokens` 16000 (lokale OCR 4000). 429 ohne Ersatzmodell: Pause nach `Retry-After`, höchstens 6 Stunden je Anfrage.
+`max_tokens` 16000 (lokal 30000, lokale OCR 4000). 429 ohne Ersatzmodell: Pause nach `Retry-After`, höchstens 6 Stunden je Anfrage.
 Kein Prompt-Caching (ob OmniRoute es weiterreicht, ist offen; der gemeinsame Text ist klein, das Bild je Seite neu).
 
 `max_tokens` wird nicht je Seite berechnet: Bezahlt wird die erzeugte Ausgabe, nicht die Obergrenze, und eine zu knappe

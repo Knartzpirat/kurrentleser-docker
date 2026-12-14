@@ -176,10 +176,12 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--ra
   #scanbox{height:70vh}#griff{display:none}#blatt{height:70vh;flex:none}}
 
 /* KI-Tester */
+#t_raster{max-height:340px;overflow:auto;margin-top:12px}
 #t_bild{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;align-items:start;margin-top:12px}
 #t_bild[hidden]{display:none}
 #t_scan{width:100%;border-radius:var(--r2)}
-#t_text{max-height:70vh;padding:18px 22px;font:19px/1.65 Georgia,serif;background:var(--papier);color:var(--papiertx);border-radius:var(--r2)}
+#t_texte{display:flex;flex-direction:column;gap:12px;min-width:0}
+#t_texte pre{max-height:40vh;margin-top:4px;padding:14px 18px;font:18px/1.6 Georgia,serif;background:var(--papier);color:var(--papiertx);border-radius:var(--r2)}
 #t_info table{margin-top:12px}#t_modell{width:auto;margin:0;min-width:14em}
 
 /* Tags */
@@ -507,12 +509,14 @@ body.draussen header{display:none}
     <p class="fussnote">Ein Modell liest eine Seite zur Probe. An den gespeicherten Lesungen ändert sich nichts. Bezahlte Modelle verbrauchen dabei Kontingent.</p>
     <div class="leiste">
       <select id="t_buch" aria-label="Buch"></select>
-      <select id="t_seite" aria-label="Seite"></select>
       <button type="button" id="t_modell" class="wahlknopf" aria-haspopup="dialog">KI wählen</button>
       <button type="button" id="t_start" class="haupt" disabled>Testen</button>
     </div>
+    <div id="t_raster" class="probenraster" role="group" aria-label="Testseite wählen"></div>
     <div id="t_info" role="status"></div>
-    <div id="t_bild" hidden><img id="t_scan" alt="Originalscan der getesteten Seite"><pre id="t_text" tabindex="0" aria-label="Gelesener Text"></pre></div>
+    <div class="zeile"><button type="button" id="t_urteil" disabled>Schiedsrichter: bestes Ergebnis ermitteln</button></div>
+    <div id="t_urteiltext" role="status"></div>
+    <div id="t_bild" hidden><img id="t_scan" alt="Scan der gewählten Testseite"><div id="t_texte"></div></div>
   </section>
   </div>
   <div id="ki_vergleiche" class="unterseite" hidden>
@@ -548,7 +552,7 @@ body.draussen header{display:none}
     <ol class="anleitung">
       <li><a href="https://lmstudio.ai" target="_blank" rel="noopener">LM Studio</a> auf dem PC installieren und einmal starten.</li>
       <li>Unter <b>Discover</b> Modelle laden, die Bilder lesen. Zum Vergleichen eignet sich „LightOnOCR Historic German“.</li>
-      <li>In den Modell-Einstellungen die <b>Kontextlänge auf mindestens 16384</b> stellen.</li>
+      <li>In den Modell-Einstellungen die <b>Kontextlänge auf mindestens 32768</b> stellen.</li>
       <li>Server in der PowerShell starten.<br>Kurrentrixx auf demselben PC:
         <div class="befehl"><code>&amp; "$env:USERPROFILE\.lmstudio\bin\lms.exe" server start --port 1234</code><button type="button" data-kopie>Kopieren</button></div>
         Kurrentrixx auf einem anderen Rechner (z. B. Unraid). Dann erreicht jedes Gerät im Heimnetz den Server:
@@ -1250,7 +1254,7 @@ async function takt(){
       el("td",z.sek?(z.sek/z.n).toFixed(1)+" s je Antwort":"–",r);}
     letzterLauf(s);
     laeuft=s.laeuft;$("start").disabled=s.laeuft||!reihe.length;$("neu").disabled=$("setzen").disabled=$("gesamtneu").disabled=$("profilsetzen").disabled=s.laeuft;$("stopp").disabled=!s.laeuft;$("stopp").hidden=!s.laeuft;
-    $("t_start").disabled=s.laeuft||!tModell||!$("t_seite").value;
+    tKnoepfe();
     ladeWahlen(s.wartet||[]);
     $("kilauf").hidden=!s.laeuft;
     $("kilauf").firstElementChild.textContent=s.text+(s.token!=null?" · "+(s.token?zahl(s.token)+" Token"+(s.tempo?" ("+zahl(s.tempo)+" je Sekunde)":""):"Modell verarbeitet das Bild …"):"");
@@ -1360,7 +1364,7 @@ addEventListener("beforeunload",e=>{if(ungespeichert||laedtHoch)e.preventDefault
 const ERGEBNIS={zugriff:"Zugriff verweigert",limit:"Limit erreicht",abgeschnitten:"Antwort abgeschnitten",unlesbar:"Antwort unlesbar",
   zeitlimit:"Zeit überschritten",keine_verbindung:"Keine Verbindung",dienstfehler:"Fehler beim Dienst",abgebrochen:"Antwort brach ab",
   angehalten:"Angehalten",programmfehler:"Programmfehler",fehlgeschlagen:"Fehlgeschlagen"};
-const AUFGABE={leser1:"1. Leser",leser2:"2. Leser",schiedsrichter:"Schiedsrichter",tags:"Schlagwörter",vergleich:"Vergleich",test:"Test"};
+const AUFGABE={leser1:"1. Leser",leser2:"2. Leser",schiedsrichter:"Schiedsrichter",tags:"Schlagwörter",vergleich:"Vergleich",test:"Test",urteil:"Urteil im KI-Tester"};
 const inProzent=x=>x==null?"–":(x*100).toFixed(1).replace(".",",")+"\u00a0%";
 const dauer=s=>s==null?"–":s<90?zahl(s)+" s":zahl(Math.round(s/60))+" min";
 const zeitpunkt=t=>new Date(t).toLocaleString("de-DE",{dateStyle:"short",timeStyle:"short"});
@@ -1776,49 +1780,105 @@ function zeichneModell(ziel,voll,m,dienst){
   if(test?.fehler) el("div","Test "+test.wann+" fehlgeschlagen: "+test.fehler,z).className="fehlertext";
   if(test?.text){const d=el("details",undefined,z);el("summary","Gelesener Text ("+test.seite+")",d);el("pre",test.text,d)}
 }
-let tModell="";
+let tModell="", tSeite="", tDaten={tests:[],urteil:null}, tZeige=new Set(), tStand="";
+const tQuery=()=>"buch="+encodeURIComponent($("t_buch").value)+"&seite="+encodeURIComponent(tSeite);
+function tKnoepfe(){
+  $("t_start").disabled=laeuft||!tModell||!tSeite;
+  $("t_urteil").disabled=laeuft||tDaten.tests.length<2;
+}
 async function zeichneTester(){
   const b=$("t_buch"), namen=regalDaten.map(x=>x.name), alt=b.value;
   if([...b.options].map(o=>o.value).join("\n")!==namen.join("\n")){
     b.replaceChildren();for(const n of namen) el("option",n,b);
     b.value=namen.includes(alt)?alt:namen[0]||"";
   }
-  if($("t_seite").dataset.buch!==b.value) await ladeTestseiten();
-  zeigeTest();
+  await ladeTestseiten();
 }
+// Bilder nur beim Buchwechsel neu aufbauen, sonst springt die Liste; die Zaehler jedes Mal
 async function ladeTestseiten(){
-  const b=$("t_buch").value, s=$("t_seite");
-  const d=b?await hole("/seitenwahl?buch="+encodeURIComponent(b)):{seiten:[]};
+  const b=$("t_buch").value, r=$("t_raster");
+  const d=b?await hole("/seitenwahl?buch="+encodeURIComponent(b)):{seiten:[],tests:{}};
   if($("t_buch").value!==b) return;
-  s.dataset.buch=b;s.replaceChildren();for(const n of d.seiten) el("option",n,s);
+  if(r.dataset.buch!==b||r.childElementCount!==d.seiten.length){
+    r.dataset.buch=b;r.replaceChildren();
+    if(!d.seiten.includes(tSeite)) tSeite=d.seiten[0]||"";
+    for(const n of d.seiten){
+      const k=el("button",undefined,r);k.type="button";k.className="probe";k.dataset.n=n;
+      const bild=el("img",undefined,k);bild.loading="lazy";bild.alt="";bild.src="/mini?buch="+encodeURIComponent(b)+"&seite="+encodeURIComponent(n);
+      el("small",seitentitel(n),k);el("span",undefined,k).className="marke gut";
+      k.onclick=()=>{tSeite=n;ladeTest()};
+    }
+  }
+  for(const k of r.children){
+    const n=d.tests[k.dataset.n]||0, m=k.lastElementChild;
+    m.textContent=n===1?"1 Test":zahl(n)+" Tests";m.hidden=!n;
+  }
+  await ladeTest();
+}
+async function ladeTest(){
+  const b=$("t_buch").value, n=tSeite;
+  for(const k of $("t_raster").children) k.setAttribute("aria-pressed",k.dataset.n===n);
+  const d=n?await hole("/tests?"+tQuery()):{tests:[],urteil:null};
+  if($("t_buch").value!==b||tSeite!==n) return;
+  // neue Seite: die beiden letzten zeigen; neuer Test oder neues Urteil: dazu anhaken
+  const schluessel=b+"|"+n, urteil_=JSON.stringify(d.urteil);
+  if(tStand!==schluessel){tStand=schluessel;tZeige=new Set([...d.tests.keys()].slice(-2))}
+  else{
+    for(let i=tDaten.tests.length;i<d.tests.length;i++) tZeige.add(i);
+    if(urteil_!==JSON.stringify(tDaten.urteil)&&d.urteil?.bester!=null) tZeige.add(d.urteil.bester);
+  }
+  tDaten=d;zeigeTest();
 }
 function zeigeTest(){
   $("t_modell").textContent=tModell?anzeige(tModell):"KI wählen";
-  $("t_start").disabled=laeuft||!tModell||!$("t_seite").value;
-  const t=ki?.tests[tModell], info=$("t_info");
-  info.replaceChildren();$("t_bild").hidden=!t?.name||!!t.fehler;
-  if(!t?.name) return;
-  el("p","Letzter Test dieser KI: "+t.seite+" · "+t.wann,info).className="leise";
-  if(t.fehler){el("p","Fehlgeschlagen: "+t.fehler,info).className="fehlertext";return}
-  const tb=el("tbody",undefined,el("table",undefined,info)), offen=(t.text.match(/\[\?\]/g)||[]).length;
-  for(const [k,w] of [["Zeit",zahl(t.sek)+" s"],["Tokens ein",t.ein?zahl(t.ein):"nicht verfügbar"],["Tokens aus",t.token?zahl(t.token):"nicht verfügbar"],
-    ["Einträge",zahl(t.eintraege)],["Wörter",zahl(t.text.split(/\s+/).filter(x=>x).length)],["Unsichere Wörter",zahl(t.unsicher.length)],["Unlesbar [?]",zahl(offen)],
-    ["Wie deine Korrektur",t.aehnlich==null?"Seite nicht korrigiert":prozent(t.aehnlich)]]){
-    const tr=el("tr",undefined,tb);el("td",k,tr);el("td",w,tr);
+  tKnoepfe();
+  const info=$("t_info"), u=tDaten.urteil, letzter=ki?.tests[tModell];
+  info.replaceChildren();
+  if(letzter?.fehler&&letzter.name===tSeite&&letzter.buch===$("t_buch").value) el("p","Test fehlgeschlagen ("+letzter.wann+"): "+letzter.fehler,info).className="fehlertext";
+  if(!tDaten.tests.length) el("p","Diese Seite wurde noch nicht getestet.",info).className="leise";
+  else{
+    const t=el("table",undefined,info);t.className="werte";
+    const spalten=["KI","Zeit","Tokens ein / aus","Einträge","Wörter","Unsicher","Unlesbar","Wie deine Korrektur"];
+    const kopf=el("tr",undefined,el("thead",undefined,t));for(const s of spalten) el("th",s,kopf);
+    const rumpf=el("tbody",undefined,t);
+    tDaten.tests.forEach((x,i)=>{
+      const tr=el("tr",undefined,rumpf), erste=el("td",undefined,tr), l=el("label",undefined,erste), h=el("input",undefined,l);
+      h.type="checkbox";h.checked=tZeige.has(i);h.onchange=()=>{h.checked?tZeige.add(i):tZeige.delete(i);zeigeTexte()};
+      l.append(" "+(u?.bester===i?"★ ":"")+anzeige(x.modell));el("small",x.wann,erste).style.display="block";
+      [zahl(x.sek)+" s",(x.ein?zahl(x.ein):"–")+" / "+(x.token?zahl(x.token):"–"),zahl(x.eintraege),zahl(x.text.split(/\s+/).filter(w=>w).length),
+       zahl(x.unsicher.length),zahl((x.text.match(/\[\?\]/g)||[]).length),x.aehnlich==null?"–":prozent(x.aehnlich)]
+        .forEach((w,j)=>{el("td",w,tr).dataset.t=spalten[j+1]});
+    });
   }
-  for(const w of t.warnungen) el("div","⚠ "+w,info).className="leise";
-  const bild="/scan?buch="+encodeURIComponent(t.buch)+"&seite="+encodeURIComponent(t.name);
-  if($("t_scan").getAttribute("src")!==bild) $("t_scan").src=bild;
-  markiert(t.text,t.unsicher,$("t_text"));
+  const ut=$("t_urteiltext");ut.replaceChildren();
+  if(u?.fehler) el("p","Urteil fehlgeschlagen ("+u.wann+"): "+u.fehler,ut).className="fehlertext";
+  else if(u){
+    el("p","★ Bestes Ergebnis laut "+anzeige(u.richter)+": "+anzeige(tDaten.tests[u.bester].modell)+" ("+tDaten.tests[u.bester].wann+"). "+u.grund,ut);
+    if(u.anzahl<tDaten.tests.length) el("p","Seit dem Urteil kamen Tests dazu.",ut).className="leise";
+  }
+  $("t_bild").hidden=!tSeite;
+  const bild="/scan?"+tQuery();
+  if(tSeite&&$("t_scan").getAttribute("src")!==bild) $("t_scan").src=bild;
+  zeigeTexte();
 }
-$("t_buch").onchange=async()=>{await ladeTestseiten();zeigeTest()};
-$("t_seite").onchange=zeigeTest;
+function zeigeTexte(){
+  const ziel=$("t_texte");ziel.replaceChildren();
+  tDaten.tests.forEach((x,i)=>{
+    if(!tZeige.has(i)) return;
+    const k=el("div",undefined,ziel);el("b",(tDaten.urteil?.bester===i?"★ ":"")+anzeige(x.modell)+" · "+x.wann,k);
+    for(const w of x.warnungen) el("div","⚠ "+w,k).className="leise";
+    const p=el("pre",undefined,k);p.tabIndex=0;markiert(x.text,x.unsicher,p);
+  });
+}
+$("t_buch").onchange=()=>{tSeite="";$("t_raster").dataset.buch="";ladeTestseiten()};
 $("t_modell").onclick=async()=>{const v=await waehle("KI wählen",()=>modellEintraege(true),tModell,true);if(v){tModell=v;zeigeTest()}};
-$("t_start").onclick=async()=>{
-  $("t_start").disabled=true;
-  if(await sende("/modelltest",{modell:tModell,buch:$("t_buch").value,seite:$("t_seite").value})){kiAuftrag=true;laeuft=true}
-  else $("t_start").disabled=false;
-};
+async function tAuftrag(adresse,daten){
+  $("t_start").disabled=$("t_urteil").disabled=true;
+  if(await sende(adresse,{...daten,buch:$("t_buch").value,seite:tSeite})){kiAuftrag=true;laeuft=true}
+  else tKnoepfe();
+}
+$("t_start").onclick=()=>tAuftrag("/modelltest",{modell:tModell});
+$("t_urteil").onclick=()=>tAuftrag("/urteil",{});
 const mf={suche:"",alle:false};
 function zeichneModelle(){
   const ziel=$("modellliste");ziel.replaceChildren();
