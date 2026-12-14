@@ -720,12 +720,16 @@ body.draussen header{display:none}
     </div>
     <progress id="gesamt" value="0" max="1" style="width:100%"></progress>
     <small id="wo"></small>
+    <div id="letzter" role="status" hidden></div>
     <div class="zeile plan nuradmin">
       <label><input type="checkbox" id="planan"> Täglich automatisch lesen um</label>
       <input type="time" id="planzeit" aria-label="Uhrzeit für den täglichen Lauf">
       <label><input type="checkbox" id="plangratis"> Nur kostenlose KI</label>
       <button id="planspeichern">Speichern</button>
       <small id="planinfo" role="status"></small>
+    </div>
+    <div class="zeile nuradmin">
+      <label><input type="checkbox" id="weiter"> Nach Neustart oder Limit von selbst weiterlesen (nach einem Limit stündlich neu versuchen)</label>
     </div>
     <details id="laufdetails">
       <summary>Schritte und Protokoll</summary>
@@ -1178,6 +1182,18 @@ async function zeigeSeite(){
   for(const [i,l] of (d.lesungen||[]).entries()){const z=el("details",undefined,v);el("summary",(i+1)+". Lesung: "+anzeige(l.modell),z);el("pre",l.text,z)}
   klappe(!!d.neu||$("mehr").getAttribute("aria-expanded")==="true");
 }
+// Was aus dem letzten Lauf wurde und was noch offen ist, auch Tage spaeter und nach einem Neustart
+function letzterLauf(s){
+  const l=s.letzter||{}, offen=!s.laeuft&&!!l.grund&&l.grund!=="fertig";
+  const nach=new Map(regalDaten.map(b=>[b.name,b]));
+  const rest=reihe.reduce((a,n)=>a+(nach.has(n)?Math.max(0,nach.get(n).gesamt-nach.get(n).fertig):0),0);
+  $("letzter").hidden=s.laeuft||!l.grund;
+  if(l.grund) $("letzter").textContent="Letzter Lauf ("+new Date(l.zeit*1000).toLocaleString("de-DE",{dateStyle:"short",timeStyle:"short"})+"): "+l.text+
+    (rest?" · "+zahl(rest)+(rest===1?" Seite":" Seiten")+" in der Reihe noch offen":"");
+  $("start").textContent=offen&&rest?"Weiterlesen":"Warteschlange lesen";
+  if(offen&&!letzterLauf.gesetzt){letzterLauf.gesetzt=true;$("gratis").checked=!!l.gratis}  // nicht versehentlich bezahlt weiterlesen
+  if(document.activeElement!==$("weiter")) $("weiter").checked=s.weiterlesen;
+}
 async function takt(){
   try{
     const s=await hole("/status");
@@ -1195,6 +1211,7 @@ async function takt(){
       el("td",m,r);el("td",s.gratis.includes(m)?zahl(z.n)+" / "+zahl(s.limit):zahl(z.n),r);
       el("td",z.ein||z.aus?k(z.ein||0)+" ein · "+k(z.aus||0)+" aus":"–",r);
       el("td",z.sek?(z.sek/z.n).toFixed(1)+" s je Antwort":"–",r);}
+    letzterLauf(s);
     laeuft=s.laeuft;$("start").disabled=s.laeuft||!reihe.length;$("neu").disabled=$("setzen").disabled=$("gesamtneu").disabled=$("profilsetzen").disabled=s.laeuft;$("stopp").disabled=!s.laeuft;$("stopp").hidden=!s.laeuft;
     ladeWahlen(s.wartet||[]);
     $("kilauf").hidden=!s.laeuft;
@@ -1218,6 +1235,7 @@ $("anhaengen").onclick=()=>{const n=markiert_();markierte.clear();setzeReihe([..
 $("vorziehen").onclick=()=>{const n=markiert_();markierte.clear();setzeReihe([...n,...reihe.filter(x=>!n.includes(x))])};
 $("reiheraeumen").onclick=()=>setzeReihe(reihe.filter(n=>!regalDaten.some(b=>b.name===n&&fertig(b))));
 $("stopp").onclick=()=>sende("/stopp");
+$("weiter").onchange=()=>sende("/weiterlesen",{an:$("weiter").checked});
 async function ladePlan(){
   const p=await hole("/plan");
   $("planan").checked=p.an;$("planzeit").value=p.zeit;$("plangratis").checked=p.gratis;

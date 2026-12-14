@@ -105,25 +105,36 @@ def ki_stand():
             "tests": kb.einst.get("tests", {}), "messung": kb.messwerte(), "tempo": tempo}
 
 
-def starte(arbeit):
-    """Nur ein Auftrag gleichzeitig."""
+def merke_lauf(**felder):
+    """Wie der letzte Leselauf steht; bleibt ueber einen Neustart erhalten. grund "" = laeuft."""
+    kb.einst["letzter_lauf"] = {**kb.einst.get("letzter_lauf", {}), **felder, "zeit": int(time.time())}
+    kb.speichere_einst()
+
+
+def starte(arbeit, lesen=None):
+    """Nur ein Auftrag gleichzeitig. lesen = {"gratis": ...} bei einem Lauf durch die Warteschlange."""
     with schloss:
         if status["laeuft"]:
             return False
         status.update(laeuft=True, fertig=0, gesamt=0, schritt=0, text="Startet", durchgang="", log=[])
     stopp.clear()
     kb._leer.clear()
+    if lesen is not None:
+        merke_lauf(grund="", text="", **lesen)
 
     def rahmen():
         start = time.time()
         kb.protokolliere("lauf_start")
+        grund = "fertig"
         try:
             arbeit()
             status["text"] = "Fertig"
         except Abbruch:
-            status["text"] = "Angehalten"
+            status["text"], grund = "Angehalten", "angehalten"
         except (SystemExit, Exception) as e:  # kb bricht mit sys.exit und Klartext ab
-            status["text"] = f"Gestoppt: {e}"
+            status["text"], grund = f"Gestoppt: {e}", "limit" if isinstance(e, kb.AmLimit) else "fehler"
+        if lesen is not None:
+            merke_lauf(grund=grund, text=status["text"][:300])
         log(status["text"])
         kb.protokolliere("lauf", ergebnis=status["text"][:300], sek=round(time.time() - start))
         status["laeuft"] = False
@@ -401,7 +412,23 @@ def faellig(p, jetzt):
     return p["an"] and time.strftime("%H:%M", jetzt) >= p["zeit"] and p.get("zuletzt") != time.strftime("%Y-%m-%d", jetzt)
 
 
+def lese_reihe(gratis):
+    return starte(lambda: (setattr(kb, "nur_gratis", gratis), lauf(reihe)), lesen={"gratis": gratis})
+
+
+def weiter_faellig(an, letzter, jetzt):
+    """Nach einem Neustart sofort, nach einem Limit eine Stunde spaeter. Angehalten bleibt angehalten."""
+    wartezeit = {"unterbrochen": 0, "limit": 3600}.get(letzter.get("grund"))
+    return bool(an) and wartezeit is not None and jetzt - letzter.get("zeit", 0) >= wartezeit
+
+
 def planer_schritt():
+    letzter = kb.einst.get("letzter_lauf", {})
+    if not status["laeuft"] and weiter_faellig(kb.einst.get("weiterlesen"), letzter, time.time()):
+        kb.abgleichen()
+        if reihe():
+            lese_reihe(letzter.get("gratis", False))
+            return
     p = plan()
     if not faellig(p, time.localtime()) or status["laeuft"]:
         return
@@ -410,8 +437,7 @@ def planer_schritt():
     kb.einst["taeglich"] = {**p, "zuletzt": time.strftime("%Y-%m-%d")}
     kb.speichere_einst()
     if reihe():
-        kb.nur_gratis = p["gratis"]
-        starte(lambda: lauf(reihe))
+        lese_reihe(p["gratis"])
 
 
 def planer():
@@ -543,7 +569,11 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/modelle":
                 self.antwort(kb.modelle_von(q.get("dienst", "")))
             elif u.path == "/status":
-                self.antwort({**status, "text": status.get("pause") or status["text"], "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT,
+                text = status.get("pause") or status["text"]
+                if status["laeuft"] and stopp.is_set():
+                    text = "Wird angehalten, laufende Antworten werden noch gespeichert …"
+                self.antwort({**status, "text": text, "letzter": kb.einst.get("letzter_lauf", {}),
+                              "weiterlesen": bool(kb.einst.get("weiterlesen")), "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT,
                               "wartet": [b for b in list(kb.einst.get("zweitleser", {})) if kb.zweitleser_offen(b)]})
             elif u.path == "/plan":
                 self.antwort({**plan(), "fest": kb.FEST, "mcp": mcp.aktiv()})
@@ -694,6 +724,11 @@ class Handler(BaseHTTPRequestHandler):
                     starte(lambda: kb.modelltest(modell))
             elif self.path == "/stopp":
                 stopp.set()
+                if status["laeuft"] and kb.einst.get("letzter_lauf", {}).get("grund") == "":
+                    merke_lauf(grund="angehalten", text="Angehalten")  # auch wenn der Server jetzt ausgeht
+            elif self.path == "/weiterlesen":
+                kb.einst["weiterlesen"] = bool(q.get("an"))
+                kb.speichere_einst()
             elif self.path == "/start":
                 if not status["laeuft"]:
                     kb.abgleichen()
@@ -703,7 +738,10 @@ class Handler(BaseHTTPRequestHandler):
                 if status["laeuft"]:
                     raise ValueError("es laeuft schon ein Auftrag")
                 gratis = bool(q.get("gratis"))
-                starte(lambda: (setattr(kb, "nur_gratis", gratis), lauf(auswahl)))
+                if callable(auswahl):
+                    lese_reihe(gratis)
+                else:
+                    starte(lambda: (setattr(kb, "nur_gratis", gratis), lauf(auswahl)))
             elif self.path == "/reihe":  # auch waehrend eines Laufs
                 reihe_setzen(q["buecher"], q.get("vorher"))
             elif self.path == "/neu":
@@ -756,6 +794,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def start():
     konten.lade(kb.DATEN)
+    if kb.einst.get("letzter_lauf", {}).get("grund") == "":  # lief noch, als der Server ausging
+        kb.einst["letzter_lauf"].update(grund="unterbrochen", text="Unterbrochen (Server neu gestartet)")  # Zeit: die des Laufs
+        kb.speichere_einst()
     server = ThreadingHTTPServer((BIND, PORT), Handler)
     threading.Thread(target=planer, daemon=True).start()
     print(f"Oberflaeche auf {BIND}:{PORT}, {PARALLEL} Seiten gleichzeitig")

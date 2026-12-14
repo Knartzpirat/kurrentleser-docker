@@ -227,7 +227,7 @@ def main():
             assert mitglied.get(basis + "/buecher", timeout=20).ok
             for pfad in ("/mitglieder",):
                 assert mitglied.get(basis + pfad, timeout=20).status_code == 403, pfad
-            for pfad in ("/start", "/neu", "/quelle", "/plan", "/reihe", "/einladen", "/entfernen", "/postausgang", "/entscheiden"):
+            for pfad in ("/start", "/neu", "/quelle", "/plan", "/weiterlesen", "/reihe", "/einladen", "/entfernen", "/postausgang", "/entscheiden"):
                 assert sende(pfad, {}, mitglied).status_code == 403, pfad
             gespeichert = json.loads((t / "config" / "konten.json").read_text(encoding="utf-8"))
             assert PASSWORT not in json.dumps(gespeichert) and token not in json.dumps(gespeichert)
@@ -428,6 +428,37 @@ def main():
             time.sleep(2)
 
             assert hole("/ich").json()["rolle"] == "admin" and not code
+
+            # Letzter Lauf: fertig, angehalten (bleibt so), vom Neustart unterbrochen (geht von selbst weiter)
+            assert warte()["letzter"]["grund"] == "fertig"
+            assert sende("/plan", {"an": False, "zeit": "00:00", "buecher": [gpu_buch]}).ok
+            scan(t / "scans" / gpu_buch / "Bild_10.jpg", falz=True, farbe=310)
+            assert sende("/weiterlesen", {"an": True}).ok
+            assert sende("/start", {"gratis": True}).ok
+            assert sende("/stopp", {}).ok
+            s = hole("/status").json()
+            assert not s["laeuft"] or s["text"].startswith("Wird angehalten"), s
+            s = warte()
+            assert s["letzter"]["grund"] == "angehalten" and s["weiterlesen"] and s["letzter"]["gratis"], s["letzter"]
+            server.terminate()
+            server.wait()
+            ziel = t / "aus" / gpu_buch / "Bild_10_r.json"
+            (ziel.parent / "roh").mkdir(exist_ok=True)
+            (ziel.parent / "roh" / "Bild_10_r.0.json").write_text('{"eintr', encoding="utf-8")  # halb, wie nach Stromausfall
+            e = json.loads(f.read_text(encoding="utf-8"))
+            assert e["letzter_lauf"]["grund"] == "angehalten" and not gui.weiter_faellig(True, e["letzter_lauf"], 9e9)
+            limit = {"grund": "limit", "zeit": 100}
+            assert not gui.weiter_faellig(True, limit, 3699) and gui.weiter_faellig(True, limit, 3700)
+            assert not gui.weiter_faellig(False, limit, 9e9)
+            e["letzter_lauf"]["grund"] = ""  # als waere der Server mitten im Lauf ausgegangen
+            f.write_text(json.dumps(e), encoding="utf-8")
+            server, code = starte_server()
+            for _ in range(100):
+                if ziel.exists():
+                    break
+                time.sleep(0.2)
+            assert ziel.exists(), "nach dem Neustart nicht weitergelesen"
+            assert warte()["letzter"]["grund"] == "fertig"
 
             # Einladung per Mail: nur verschluesselt, mit dem Link im Text
             import konten

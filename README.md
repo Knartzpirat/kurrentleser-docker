@@ -67,6 +67,10 @@ Schon vorhandene Ergebnisse (samt `register.json`) kommen nach `kurrentrixx/ausg
 Meldet ein Dienst, dass sein Kontingent erreicht ist (429), und gibt es kein Ersatzmodell mehr, pausiert der Lauf bis zu
 sechs Stunden und macht dann weiter. „Anhalten“ geht auch während der Pause. Bei „Nur kostenlos“ endet er wie bisher.
 
+Unter **Verwalten** steht, wie der letzte Lauf endete und wie viele Seiten noch offen sind; **Weiterlesen** macht dort weiter.
+Fertige Seiten und Lesungen bleiben bei Neustart, Anhalten und Limit erhalten. Mit „Nach Neustart oder Limit von selbst
+weiterlesen“ geht ein unterbrochener Lauf nach dem Start sofort und nach einem Limit stündlich weiter; Angehaltenes nicht.
+
 **Aktualisieren:** Docker-Tab → **Check for Updates** → beim Container **apply update**. Jeder Stand auf `main`, der die
 Tests besteht, wird als Image veröffentlicht.
 

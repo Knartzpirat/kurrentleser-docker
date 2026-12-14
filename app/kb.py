@@ -503,6 +503,10 @@ class SeiteAbgeschnitten(SeiteUnlesbar):
     """Die Antwort passte nicht in max_tokens: in zwei Stuecken lesen hilft."""
 
 
+class AmLimit(SystemExit):
+    """Kontingent leer oder Dienst antwortet nicht: spaeter noch einmal versuchen lohnt sich."""
+
+
 KONTEXT = 16384  # Bild, Anweisung und Antwort einer Seite
 
 
@@ -574,7 +578,7 @@ def frage(modell, prompt, bild, ohne=(), ersatz=(), lesen=None):
             print(f"    {m}: Limit erreicht, naechstes Modell")
     if gescheitert:
         raise (SeiteAbgeschnitten if nur_lang else SeiteUnlesbar)("; ".join(gescheitert))
-    sys.exit("Alle Gratismodelle am Limit. Morgen neu starten oder ohne Haken bei 'Nur kostenlos'. Fertiges bleibt erhalten."
+    raise AmLimit("Alle Gratismodelle am Limit. Morgen neu starten oder ohne Haken bei 'Nur kostenlos'. Fertiges bleibt erhalten."
              if nur_gratis else "Alle Modelle am Limit. Später neu starten, Fertiges bleibt erhalten.")
 
 
@@ -621,7 +625,7 @@ def frage_eins(modell, prompt, bild, kontingent=False, versuche=5, lesen=None):
             while not kontingent and versuche > 1 and voll_bis_auf_weiteres(r):
                 merke("limit", f"HTTP {r.status_code}")
                 if gewartet >= LIMIT_GEDULD:
-                    sys.exit(f"{modell}: seit {LIMIT_GEDULD // 3600} Stunden am Limit. Später neu starten, Fertiges bleibt erhalten.")
+                    raise AmLimit(f"{modell}: seit {LIMIT_GEDULD // 3600} Stunden am Limit. Später neu starten, Fertiges bleibt erhalten.")
                 sek = wartezeit(r, gewartet)
                 warte(sek, f"Limit von {modell} erreicht, weiter um {datetime.now() + timedelta(seconds=sek):%H:%M}")
                 gewartet += sek
@@ -671,7 +675,7 @@ def frage_eins(modell, prompt, bild, kontingent=False, versuche=5, lesen=None):
         except Exception as e:  # "Anhalten" mitten in der Antwort, oder ein Fehler in diesem Programm
             merke("angehalten" if type(e).__name__ == "Abbruch" else "programmfehler", str(e))
             raise
-    sys.exit(f"{modell} antwortet nicht (Kontingent leer?). Später neu starten, Fertiges bleibt erhalten. Grund: {grund}")
+    raise AmLimit(f"{modell} antwortet nicht (Kontingent leer?). Später neu starten, Fertiges bleibt erhalten. Grund: {grund}")
 
 
 def haelften(pfad, teile="lr"):
@@ -1063,7 +1067,8 @@ def zweitleser_pruefen(buch, scans):
         except (SystemExit, Exception) as e:  # ohne Schiedsrichter zaehlt die 1. Lesung
             print(f"    Testseite {name}: {e}")
         try:
-            soll[name] = (klartext(json.loads(roh.read_text(encoding="utf-8"))) if roh.exists()
+            alt = lesung_laden(roh)
+            soll[name] = (klartext(alt) if alt
                           else lies(erster, name, scan.name, seite, bild, "1. Leser liest die Testseite"))
         except (SystemExit, Exception) as e:
             seiten.pop()
@@ -1217,6 +1222,16 @@ def schiri():
     return m if m and (not nur_gratis or kostenlos(m)) else None
 
 
+def lesung_laden(roh):
+    """Gespeicherte Lesung, sonst None. Eine halb geschriebene (Stromausfall) wird verworfen und neu gelesen."""
+    if roh.exists():
+        try:
+            return json.loads(roh.read_text(encoding="utf-8"))
+        except ValueError:
+            roh.unlink()
+    return None
+
+
 def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
     """bis=n: nur die ersten n Lesungen holen (ein Durchgang), noch nichts abschliessen."""
     buch, titel = pfad.parent.relative_to(QUELLE).as_posix(), pfad.parent.name
@@ -1239,7 +1254,7 @@ def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
             lesungen = []
             for i, m in enumerate(modelle[:bis]):
                 roh = ordner / "roh" / f"{name}.{i}.json"
-                if not roh.exists():
+                if lesung_laden(roh) is None:
                     melde(schritt=2 + i, text=f"{'Erste' if i == 0 else 'Zweite'} Lesung ({m})", **info_)
                     roh.parent.mkdir(exist_ok=True)
                     ohne = [x["modell"] for x in lesungen]
@@ -1252,8 +1267,8 @@ def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
                             raise
                         ohne_zweiten = str(e)  # die 1. Lesung steht: die Seite deshalb nicht verlieren
                         break
-                    roh.write_text(json.dumps({"modell": m, **d}, ensure_ascii=False, indent=1), encoding="utf-8")
-                lesungen.append(json.loads(roh.read_text(encoding="utf-8")))
+                    schreibe(roh, json.dumps({"modell": m, **d}, ensure_ascii=False, indent=1))
+                lesungen.append(lesung_laden(roh))
             if bis is not None:
                 continue
             ang = list(dict.fromkeys(a for l in lesungen for a in l.get("angeschnitten") or [] if isinstance(a, str) and a))
@@ -1654,6 +1669,13 @@ def selbsttest():
     globals()["speichere_einst"] = alt_einst
     import tempfile
     global AUS, BUECHER
+    # halb geschriebene Lesung: verwerfen statt jeden weiteren Lauf daran abzubrechen
+    with tempfile.TemporaryDirectory() as t:
+        roh = Path(t) / "s.0.json"
+        roh.write_text('{"eintraege": [{"te', encoding="utf-8")
+        assert lesung_laden(roh) is None and not roh.exists()
+        schreibe(roh, '{"eintraege": []}')
+        assert lesung_laden(roh) == {"eintraege": []}
     # ---- Schiedsrichter nur ueber Abweichungen, Zweiteilung, Lexikon, Auszug ----
     text = "1) Anna Meyer, Tochter des Bau\u00ac\nmanns zu Hatten, starb den 3 May"
     a = {"eintraege": [{"text": text, "datum_tod": "1801-05-03", "personen": [{"name": "Anna Meyer", "rolle": "x"}]}]}
