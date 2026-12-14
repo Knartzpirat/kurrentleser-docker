@@ -1329,8 +1329,10 @@ async function ladeAuswertung(){
     ["Modell","Zeichen","Namen","Zahlen","Seiten","Erfolg","Zeit je Antwort","Tokens ein / aus"],
     a.modelle.map(m=>[m.modell+(m.kostenlos?" (kostenlos)":""),inProzent(m.zeichen),inProzent(m.namen),inProzent(m.zahlen),zahl(m.seiten_korrigiert),
       m.anfragen?inProzent(m.erfolg)+" von "+zahl(m.anfragen):"–",dauer(m.sek_je_antwort),
-      m.tokens_ein||m.tokens_aus?zahl(m.tokens_ein||0)+" / "+zahl(m.tokens_aus||0):"–"]),
+      m.tokens_ein||m.tokens_aus?zahl(m.tokens_ein||0)+" / "+zahl(m.tokens_aus||0)+(m.tokens_denk!=null?" ("+zahl(m.tokens_denk)+" Nachdenken)":""):"–"]),
     "Noch hat kein Modell gelesen.");
+  if(a.je_aufgabe.length) tabelle("Verbrauch je Schritt","Wofür die Anfragen und Tokens draufgehen.",["Schritt","Anfragen","Tokens ein","Tokens aus","Zeit"],
+    a.je_aufgabe.map(z=>[z.aufgabe,zahl(z.anfragen),zahl(z.ein),zahl(z.aus),dauer(z.sek)]));
   if(a.je_buch.length) tabelle("Genauigkeit je Buch","Nicht jedes Modell liest jede Handschrift gleich gut.",["Buch","Modell","Zeichen","Namen","Zahlen","Seiten"],
     a.je_buch.map(z=>[buchname(z.buch),z.modell,inProzent(z.zeichen),inProzent(z.namen),inProzent(z.zahlen),zahl(z.seiten_korrigiert)]));
   const s=a.schiedsrichter;

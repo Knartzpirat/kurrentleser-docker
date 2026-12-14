@@ -195,12 +195,14 @@ def vorschlag(buch, seite, vorhandene, gratis=True):
                 kb.protokolliere("anfrage", aufgabe="tags", modell=modell, ergebnis="dienstfehler",
                                  sek=round(time.time() - t0, 1), grund=f"HTTP {r.status_code}")
                 continue
-            antwort = r.json()["choices"][0]["message"]["content"]
+            d = r.json()
+            antwort = d["choices"][0]["message"]["content"]
             liste = saeubere(json.loads(antwort[antwort.index("{"): antwort.rindex("}") + 1])["tags"])[:8]
         except (SystemExit, requests.RequestException, ValueError, KeyError, IndexError, TypeError) as e:
             kb.protokolliere("anfrage", aufgabe="tags", modell=modell, ergebnis="fehlgeschlagen", grund=str(e)[:200])
             continue
         kb.verbrauch(modell)
-        kb.protokolliere("anfrage", aufgabe="tags", modell=modell, ergebnis="ok", sek=round(time.time() - t0, 1))
+        kb.protokolliere("anfrage", aufgabe="tags", modell=modell, ergebnis="ok", sek=round(time.time() - t0, 1),
+                        **kb.zahlen(d.get("usage") or {}))
         return liste
     raise ValueError("kein Modell hat Tags geliefert (Kontingent leer?)")

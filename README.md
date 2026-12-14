@@ -21,7 +21,7 @@ Kirchenbücher und andere Dokumente, als Container auf deinem Unraid.
 
 | | |
 | --- | --- |
-| **Zwei Leser, ein Schiedsrichter** | Jede Seite wird zweimal unabhängig gelesen. Weichen die Lesungen ab, entscheidet ein drittes Modell. |
+| **Zwei Leser, ein Schiedsrichter** | Jede Seite wird zweimal unabhängig gelesen. Weichen die Lesungen ab, entscheidet ein drittes Modell über die strittigen Stellen. |
 | **Lokal oder Cloud** | Modelle auf deinem PC (LM Studio, Ollama), OmniRoute oder direkte API-Keys, je Aufgabe frei wählbar. |
 | **Korrigieren neben dem Scan** | Von Hand geänderte Wörter sind unterstrichen, mit Name und Zeit. Frühere Fassungen bleiben erhalten. |
 | **Finden** | Suche über alle Seiten, auch in anderer Schreibweise: Meyer findet Meier und Mayer. Dazu eigene Tags. |
@@ -63,6 +63,9 @@ Schon vorhandene Ergebnisse (samt `register.json`) kommen nach `kurrentrixx/ausg
 
 > [!IMPORTANT]
 > Nie zwei Programme gleichzeitig auf denselben Daten arbeiten lassen.
+
+Meldet ein Dienst, dass sein Kontingent erreicht ist (429), und gibt es kein Ersatzmodell mehr, pausiert der Lauf bis zu
+sechs Stunden und macht dann weiter. „Anhalten“ geht auch während der Pause. Bei „Nur kostenlos“ endet er wie bisher.
 
 **Aktualisieren:** Docker-Tab → **Check for Updates** → beim Container **apply update**. Jeder Stand auf `main`, der die
 Tests besteht, wird als Image veröffentlicht.
@@ -165,8 +168,9 @@ nur gehasht gespeichert; das Passwort des Mail-Postausgangs muss in `konten.json
 ```bash
 pip install -r requirements.txt
 python app/kb.py selbsttest
+python app/messen.py selbsttest
 python test.py
 ```
 
-Beide Tests laufen mit Attrappen und kosten nichts. Python-Standardserver in `app/gui.py`, Oberfläche in `app/gui.html`,
+Die Tests laufen mit Attrappen und kosten nichts. Ablauf, Schalter und Messen: [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md). Python-Standardserver in `app/gui.py`, Oberfläche in `app/gui.html`,
 Leselauf in `app/kb.py`.

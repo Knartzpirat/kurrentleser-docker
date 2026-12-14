@@ -50,11 +50,15 @@ def log(text):
 kb.melde = melde
 
 
-def warte(sekunden):
-    if not status["laeuft"]:
-        time.sleep(sekunden)
-    elif stopp.wait(sekunden):
-        raise Abbruch
+def warte(sekunden, grund=""):
+    status["pause"] = grund
+    try:
+        if not status["laeuft"]:
+            time.sleep(sekunden)
+        elif stopp.wait(sekunden):
+            raise Abbruch
+    finally:
+        status["pause"] = ""
 
 
 kb.warte = warte
@@ -539,7 +543,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/modelle":
                 self.antwort(kb.modelle_von(q.get("dienst", "")))
             elif u.path == "/status":
-                self.antwort({**status, "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT,
+                self.antwort({**status, "text": status.get("pause") or status["text"], "verbrauch": kb.verbrauch(), "gratis": kb.GRATIS, "limit": kb.GRATIS_LIMIT,
                               "wartet": [b for b in list(kb.einst.get("zweitleser", {})) if kb.zweitleser_offen(b)]})
             elif u.path == "/plan":
                 self.antwort({**plan(), "fest": kb.FEST, "mcp": mcp.aktiv()})

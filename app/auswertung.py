@@ -87,6 +87,11 @@ def statistik(buch=None):
         elif z.get("art") == "lauf" and laeufe:
             laeufe[-1].update(ende=z["zeit"], ergebnis=z.get("ergebnis", ""), sek=z.get("sek"))
 
+    je_aufgabe = {}
+    for z in (z for liste in anfragen.values() for z in liste):
+        s = je_aufgabe.setdefault(z.get("aufgabe") or "sonst", Counter())
+        s.update(anfragen=1, ein=z.get("ein") or 0, aus=z.get("aus") or 0, sek=z.get("sek") or 0)
+
     je_modell, je_buch, verwechselt = {}, {}, Counter()
     schieds = Counter()
     for b, _, soll, lesungen, fertig, erste in _korrigierte(buecher):
@@ -112,6 +117,8 @@ def statistik(buch=None):
         zeiten = [z["sek"] for z in gut if z.get("sek") is not None]
         h = historie.get(m, {})
         n = h.get("n", 0)
+        # nur ueber Antworten, die den Wert gemeldet haben; None = der Anbieter meldet ihn nicht
+        gemeldet = lambda k: round(statistics.mean(w)) if (w := [z[k] for z in gut if k in z]) else None
         modelle.append({
             "modell": m, "kostenlos": kb.kostenlos(m),
             "aufgaben": sorted({z["aufgabe"] for z in a if z.get("aufgabe")}),
@@ -121,6 +128,7 @@ def statistik(buch=None):
             "sek_laengste": round(max(zeiten)) if zeiten else None,
             "tokens_ein": round(h["ein"] / n) if n and h.get("ein") else None,
             "tokens_aus": round(h["aus"] / n) if n and h.get("aus") else None,
+            **{f"tokens_{k}": gemeldet(k) for k in ("denk", "cache_gelesen", "cache_geschrieben")},
             **_mittel(je_modell.get(m, []))})
 
     pruefen = []
@@ -133,6 +141,8 @@ def statistik(buch=None):
     pruefen.sort(key=lambda p: (p["uebereinstimmung"] if p["uebereinstimmung"] is not None else 1, -p["warnungen"]))
 
     return {"modelle": modelle,
+            "je_aufgabe": [{"aufgabe": a, "anfragen": s["anfragen"], "ein": s["ein"], "aus": s["aus"], "sek": round(s["sek"])}
+                           for a, s in sorted(je_aufgabe.items())],
             "endergebnis": _mittel(je_modell.get("Endergebnis", [])),
             "je_buch": [{"buch": b, "modell": m, **_mittel(w)} for (b, m), w in sorted(je_buch.items())],
             "schiedsrichter": {k: schieds[k] for k in ("besser", "schlechter", "gleich")},
