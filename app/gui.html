@@ -175,6 +175,13 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--ra
   #geteilt{display:flex;flex-direction:column;gap:12px;flex:none}
   #scanbox{height:70vh}#griff{display:none}#blatt{height:70vh;flex:none}}
 
+/* KI-Tester */
+#t_bild{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;align-items:start;margin-top:12px}
+#t_bild[hidden]{display:none}
+#t_scan{width:100%;border-radius:var(--r2)}
+#t_text{max-height:70vh;padding:18px 22px;font:19px/1.65 Georgia,serif;background:var(--papier);color:var(--papiertx);border-radius:var(--r2)}
+#t_info table{margin-top:12px}#t_modell{width:auto;margin:0;min-width:14em}
+
 /* Tags */
 #tagzeile{font-size:15px;flex:none;max-height:35%;overflow:auto;padding:8px 14px;border-top:1px solid var(--rand)}
 .tag{display:inline-flex;align-items:center;gap:6px;background:var(--akzweich);border-radius:999px;padding:1px 10px;font-size:14px;max-width:100%;overflow-wrap:anywhere}
@@ -263,7 +270,10 @@ button.tag.neu{background:transparent;border:1px dashed var(--akz)}
 .schritte{display:flex;gap:5px;flex-wrap:wrap;list-style:none;padding:0;margin:10px 0}
 .schritte li{padding:3px 11px;border-radius:20px;border:1px solid var(--rand);color:var(--leise);font-size:14px}
 .schritte li.an{background:var(--akz);border-color:var(--akz);color:var(--aufakz)}
-#vorschau{max-width:100%;max-height:420px;border-radius:var(--r1)}
+.live{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:start;margin-top:12px}
+.live figure{margin:0;min-width:0}.live figcaption{font-size:14px;color:var(--leise)}.live [hidden]{display:none}
+#vorschau,#lbild{display:block;max-width:100%;max-height:420px;border-radius:var(--r1)}
+#ltext{min-width:0;max-height:440px;padding:12px 16px;font:17px/1.6 Georgia,serif;background:var(--papier);color:var(--papiertx);border-radius:var(--r1)}
 #log{font:14px/1.5 ui-monospace,monospace;max-height:140px;margin-top:8px}
 .schmal{max-width:720px;width:100%;margin:0 auto;padding:24px 16px}
 .schmal section{margin-bottom:16px}#seiteki>section,#seiteeinrichtung>section{margin:0}
@@ -464,6 +474,7 @@ body.draussen header{display:none}
       <button type="button" data-s="aufgaben">Aufgaben</button>
       <button type="button" data-s="modelle">Modelle</button>
       <button type="button" data-s="vergleiche">Vergleiche</button>
+      <button type="button" data-s="tester">KI-Tester</button>
       <button type="button" data-s="auswertung">Auswertung</button>
       <button type="button" data-s="zugaenge">Zugänge</button>
       <h3>Allgemein</h3>
@@ -489,6 +500,19 @@ body.draussen header{display:none}
   <section>
     <div class="kartenkopf"><p class="fussnote">Was deine eingerichteten Dienste gerade anbieten. „Testen“ lässt ein Modell eine Seite lesen und zeigt Zeit, Tokens und Text.</p><button type="button" id="kineu" class="klein">Aktualisieren</button></div>
     <div id="modellliste" aria-live="polite"><p class="leise">Wird geladen …</p></div>
+  </section>
+  </div>
+  <div id="ki_tester" class="unterseite" hidden>
+  <section>
+    <p class="fussnote">Ein Modell liest eine Seite zur Probe. An den gespeicherten Lesungen ändert sich nichts. Bezahlte Modelle verbrauchen dabei Kontingent.</p>
+    <div class="leiste">
+      <select id="t_buch" aria-label="Buch"></select>
+      <select id="t_seite" aria-label="Seite"></select>
+      <button type="button" id="t_modell" class="wahlknopf" aria-haspopup="dialog">KI wählen</button>
+      <button type="button" id="t_start" class="haupt" disabled>Testen</button>
+    </div>
+    <div id="t_info" role="status"></div>
+    <div id="t_bild" hidden><img id="t_scan" alt="Originalscan der getesteten Seite"><pre id="t_text" tabindex="0" aria-label="Gelesener Text"></pre></div>
   </section>
   </div>
   <div id="ki_vergleiche" class="unterseite" hidden>
@@ -734,7 +758,11 @@ body.draussen header{display:none}
     <details id="laufdetails">
       <summary>Schritte und Protokoll</summary>
       <ol class="schritte" id="schritte"><li>Vorbereiten</li><li>1. Lesung</li><li>2. Lesung</li><li>Schiedsrichter</li><li>Prüfen und speichern</li></ol>
-      <div class="zeile"><img id="vorschau" alt="Vorschau der Seite in Arbeit" hidden></div>
+      <div class="live">
+        <figure id="jetzt" hidden><figcaption>In Arbeit</figcaption><img id="vorschau" alt="Vorschau der Seite in Arbeit"></figure>
+        <figure id="letzte" hidden><figcaption id="ltitel"></figcaption><img id="lbild" alt="Scan der zuletzt gelesenen Seite"></figure>
+        <pre id="ltext" tabindex="0" aria-label="Ergebnis der zuletzt gelesenen Seite" hidden></pre>
+      </div>
       <pre id="log" class="leise"></pre>
     </details>
   </section>
@@ -795,7 +823,7 @@ body.draussen header{display:none}
 <script>
 const $=id=>document.getElementById(id);
 const BEREICHE=["lesen","ueberblick","verwalten","einstellungen"];
-let buch="", seite="", lief=false, bildstand="";
+let buch="", seite="", lief=false, bildstand="", letztstand="";
 // Modelltext ist fremder Inhalt: nur ueber textContent einsetzen.
 const el=(tag,text,eltern)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(eltern)eltern.appendChild(e);return e};
 // abgemeldet oder abgelaufen: zurueck zur Anmeldung
@@ -1194,6 +1222,15 @@ function letzterLauf(s){
   if(offen&&!letzterLauf.gesetzt){letzterLauf.gesetzt=true;$("gratis").checked=!!l.gratis}  // nicht versehentlich bezahlt weiterlesen
   if(document.activeElement!==$("weiter")) $("weiter").checked=s.weiterlesen;
 }
+async function zeigeLetzte(l){
+  const p="buch="+encodeURIComponent(l.buch)+"&seite="+encodeURIComponent(l.seite);
+  const d=await hole("/seite?"+p), f=d.neu||d.alt;
+  if(!f) return;
+  $("ltitel").textContent="Zuletzt gelesen: "+l.seite+(f.warnungen.length?" · ⚠ "+f.warnungen.length:"");
+  $("ltitel").title=f.warnungen.join("\n");
+  $("lbild").src="/scan?"+p;
+  markiert(f.text,f.unsicher,$("ltext"));
+}
 async function takt(){
   try{
     const s=await hole("/status");
@@ -1213,12 +1250,15 @@ async function takt(){
       el("td",z.sek?(z.sek/z.n).toFixed(1)+" s je Antwort":"–",r);}
     letzterLauf(s);
     laeuft=s.laeuft;$("start").disabled=s.laeuft||!reihe.length;$("neu").disabled=$("setzen").disabled=$("gesamtneu").disabled=$("profilsetzen").disabled=s.laeuft;$("stopp").disabled=!s.laeuft;$("stopp").hidden=!s.laeuft;
+    $("t_start").disabled=s.laeuft||!tModell||!$("t_seite").value;
     ladeWahlen(s.wartet||[]);
     $("kilauf").hidden=!s.laeuft;
     $("kilauf").firstElementChild.textContent=s.text+(s.token!=null?" · "+(s.token?zahl(s.token)+" Token"+(s.tempo?" ("+zahl(s.tempo)+" je Sekunde)":""):"Modell verarbeitet das Bild …"):"");
     if((lief||kiAuftrag)&&!s.laeuft&&!$("seiteki").hidden&&!$("einstellungen").hidden){kiAuftrag=false;ladeKI()}
     const stand=s.buch+s.seite+s.schritt;
-    if(s.laeuft&&s.schritt>1&&stand!==bildstand){bildstand=stand;$("vorschau").src="/vorschau?"+Date.now();$("vorschau").hidden=false}
+    if(s.laeuft&&s.schritt>1&&stand!==bildstand){bildstand=stand;$("vorschau").src="/vorschau?"+Date.now();$("jetzt").hidden=false}
+    const neu=s.letzte?JSON.stringify(s.letzte):"";
+    if(neu!==letztstand){if(neu)await zeigeLetzte(s.letzte);letztstand=neu;$("letzte").hidden=$("ltext").hidden=!neu}
     if(lief!==s.laeuft||(s.laeuft&&stand!==takt.alt)){await ladeBuecher();if(lief&&!s.laeuft&&buch){await zeigeBuch(buch);if(seite&&$("schreibfeld").hidden)await zeigeSeite()}if(lief&&!s.laeuft&&!$("ueberblick").hidden)await ladeIndex()}
     takt.alt=stand;lief=s.laeuft;
   }catch(e){$("text").textContent="Keine Verbindung zum Programm"}
@@ -1427,7 +1467,7 @@ function vreiter(welcher){
 }
 $("reiterlauf").onclick=()=>vreiter("lauf");
 $("reiterhoch").onclick=()=>vreiter("hoch");
-const KISEITEN=["aufgaben","modelle","vergleiche","auswertung","zugaenge"];
+const KISEITEN=["aufgaben","modelle","tester","vergleiche","auswertung","zugaenge"];
 function reiter(welcher,weich){
   for(const k of $("snav").querySelectorAll("button")){
     if(k.dataset.s!==welcher){k.removeAttribute("aria-current");continue}
@@ -1442,6 +1482,7 @@ function reiter(welcher,weich){
   for(const n of ["einrichtung","mitglieder","konto"]) $("seite"+n).hidden=n!==welcher;
   if(welcher==="mitglieder") ladeMitglieder();
   if(welcher==="vergleiche"&&ki) zeichneVergleiche();
+  if(welcher==="tester"&&ki) zeichneTester();
   if(welcher==="auswertung") ladeAuswertung();
 }
 for(const k of $("snav").querySelectorAll("button")) k.onclick=()=>reiter(k.dataset.s,true);
@@ -1697,7 +1738,7 @@ async function ladeKI(){
   }
   ki=neu;
   await ladeDienste();
-  zeichneModelle();zeichneVergleiche();
+  zeichneModelle();zeichneVergleiche();zeichneTester();
 }
 function rollenVon(voll){
   const namen={leser1:"1. Leser",leser2:"2. Leser",schiedsrichter:"Schiedsrichter",tags:"Schlagwörter"};
@@ -1735,6 +1776,49 @@ function zeichneModell(ziel,voll,m,dienst){
   if(test?.fehler) el("div","Test "+test.wann+" fehlgeschlagen: "+test.fehler,z).className="fehlertext";
   if(test?.text){const d=el("details",undefined,z);el("summary","Gelesener Text ("+test.seite+")",d);el("pre",test.text,d)}
 }
+let tModell="";
+async function zeichneTester(){
+  const b=$("t_buch"), namen=regalDaten.map(x=>x.name), alt=b.value;
+  if([...b.options].map(o=>o.value).join("\n")!==namen.join("\n")){
+    b.replaceChildren();for(const n of namen) el("option",n,b);
+    b.value=namen.includes(alt)?alt:namen[0]||"";
+  }
+  if($("t_seite").dataset.buch!==b.value) await ladeTestseiten();
+  zeigeTest();
+}
+async function ladeTestseiten(){
+  const b=$("t_buch").value, s=$("t_seite");
+  const d=b?await hole("/seitenwahl?buch="+encodeURIComponent(b)):{seiten:[]};
+  if($("t_buch").value!==b) return;
+  s.dataset.buch=b;s.replaceChildren();for(const n of d.seiten) el("option",n,s);
+}
+function zeigeTest(){
+  $("t_modell").textContent=tModell?anzeige(tModell):"KI wählen";
+  $("t_start").disabled=laeuft||!tModell||!$("t_seite").value;
+  const t=ki?.tests[tModell], info=$("t_info");
+  info.replaceChildren();$("t_bild").hidden=!t?.name||!!t.fehler;
+  if(!t?.name) return;
+  el("p","Letzter Test dieser KI: "+t.seite+" · "+t.wann,info).className="leise";
+  if(t.fehler){el("p","Fehlgeschlagen: "+t.fehler,info).className="fehlertext";return}
+  const tb=el("tbody",undefined,el("table",undefined,info)), offen=(t.text.match(/\[\?\]/g)||[]).length;
+  for(const [k,w] of [["Zeit",zahl(t.sek)+" s"],["Tokens ein",t.ein?zahl(t.ein):"nicht verfügbar"],["Tokens aus",t.token?zahl(t.token):"nicht verfügbar"],
+    ["Einträge",zahl(t.eintraege)],["Wörter",zahl(t.text.split(/\s+/).filter(x=>x).length)],["Unsichere Wörter",zahl(t.unsicher.length)],["Unlesbar [?]",zahl(offen)],
+    ["Wie deine Korrektur",t.aehnlich==null?"Seite nicht korrigiert":prozent(t.aehnlich)]]){
+    const tr=el("tr",undefined,tb);el("td",k,tr);el("td",w,tr);
+  }
+  for(const w of t.warnungen) el("div","⚠ "+w,info).className="leise";
+  const bild="/scan?buch="+encodeURIComponent(t.buch)+"&seite="+encodeURIComponent(t.name);
+  if($("t_scan").getAttribute("src")!==bild) $("t_scan").src=bild;
+  markiert(t.text,t.unsicher,$("t_text"));
+}
+$("t_buch").onchange=async()=>{await ladeTestseiten();zeigeTest()};
+$("t_seite").onchange=zeigeTest;
+$("t_modell").onclick=async()=>{const v=await waehle("KI wählen",()=>modellEintraege(true),tModell,true);if(v){tModell=v;zeigeTest()}};
+$("t_start").onclick=async()=>{
+  $("t_start").disabled=true;
+  if(await sende("/modelltest",{modell:tModell,buch:$("t_buch").value,seite:$("t_seite").value})){kiAuftrag=true;laeuft=true}
+  else $("t_start").disabled=false;
+};
 const mf={suche:"",alle:false};
 function zeichneModelle(){
   const ziel=$("modellliste");ziel.replaceChildren();

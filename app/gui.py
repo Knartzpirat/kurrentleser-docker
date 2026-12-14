@@ -25,7 +25,7 @@ NUR_ADMIN_LESEN = {"/auswertung", "/ki", "/vergleich", "/seitenwahl", "/mitglied
 DOWNLOADS = {"pdf": ("buch.pdf", "application/pdf"), "text": ("buch.md", "text/markdown; charset=utf-8"),
              "personen": ("personen.csv", "text/csv; charset=utf-8")}
 
-status = {"laeuft": False, "schritt": 0, "text": "Bereit", "buch": "", "seite": "", "durchgang": "", "fertig": 0, "gesamt": 0, "log": []}
+status = {"laeuft": False, "schritt": 0, "text": "Bereit", "buch": "", "seite": "", "durchgang": "", "fertig": 0, "gesamt": 0, "letzte": None, "log": []}
 vorschau = b""
 stopp = threading.Event()
 schloss = threading.Lock()
@@ -48,6 +48,7 @@ def log(text):
 
 
 kb.melde = melde
+kb.fertig = lambda buch, seite: status.update(letzte={"buch": buch, "seite": seite})
 
 
 def warte(sekunden, grund=""):
@@ -116,7 +117,7 @@ def starte(arbeit, lesen=None):
     with schloss:
         if status["laeuft"]:
             return False
-        status.update(laeuft=True, fertig=0, gesamt=0, schritt=0, text="Startet", durchgang="", log=[])
+        status.update(laeuft=True, fertig=0, gesamt=0, schritt=0, text="Startet", durchgang="", letzte=None, log=[])
     stopp.clear()
     kb._leer.clear()
     if lesen is not None:
@@ -720,8 +721,9 @@ class Handler(BaseHTTPRequestHandler):
                     modell = str(q.get("modell", ""))
                     if not kb.bekanntes_modell(modell):
                         raise ValueError("unbekanntes Modell")
+                    seite_ = self.ziel(q) if "seite" in q else ()  # ohne Seite waehlt der Test selbst
                     kb.nur_gratis = False
-                    starte(lambda: kb.modelltest(modell))
+                    starte(lambda: kb.modelltest(modell, *seite_))
             elif self.path == "/stopp":
                 stopp.set()
                 if status["laeuft"] and kb.einst.get("letzter_lauf", {}).get("grund") == "":

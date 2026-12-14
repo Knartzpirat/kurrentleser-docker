@@ -245,6 +245,7 @@ def main():
             s = warte()
             dauer = time.time() - start
             assert s["text"] == "Fertig" and s["fertig"] == 6 and dauer < 15, (s, dauer)
+            assert s["letzte"]["buch"] == anderes and hole("/seite", params=s["letzte"]).json()["alt"], s["letzte"]
             assert sum(v["n"] for v in s["verbrauch"].values()) == 22, s["verbrauch"]  # Zaehler ohne Verluste
             assert hole("/buecher").json()["buecher"][0]["fertig"] == 11
             # Warteschlange: Unbekanntes und Doppeltes faellt weg; /start ohne Auswahl liest sie
@@ -401,6 +402,13 @@ def main():
             eigene = ["lmstudio:leser-a", "lmstudio:leser-b"]
             assert sende("/pruefung", {"modelle": eigene + eigene[:1]}).ok and hole("/ki").json()["teilnehmer"] == eigene
             assert sende("/pruefung", {"modelle": ["quatsch"]}).status_code == 400
+            # KI-Tester: gewaehlte Seite, gewaehltes Modell; unbekannte Seiten werden abgewiesen
+            probe = {"modell": "lmstudio:leser-a", "buch": gpu_buch, "seite": "Bild_9_l"}
+            assert sende("/modelltest", {**probe, "seite": "../x"}).status_code == 400
+            assert sende("/modelltest", probe).ok
+            warte()
+            x = hole("/ki").json()["tests"]["lmstudio:leser-a"]
+            assert (x["buch"], x["name"], x["fehler"]) == (gpu_buch, "Bild_9_l", "") and x["text"] and x["eintraege"], x
 
             # taeglicher Lauf: faellig setzen und den Planer arbeiten lassen
             assert sende("/plan", {"an": True, "zeit": "25:00", "buecher": [gpu_buch]}).status_code == 400

@@ -393,6 +393,7 @@ PROMPTS = {"kirchenbuch": PROMPT, "freitext": FREITEXT}
 
 nur_gratis = False  # True: nur kostenlose Modelle, kein Abo, kein Schiedsrichter
 melde = lambda **kw: None  # die GUI haengt hier ihre Fortschrittsanzeige ein
+fertig = lambda buch, seite: None  # und erfaehrt hier, welche Seite zuletzt gespeichert wurde
 zaehle = lambda token, sekunden: None  # die GUI zeigt damit, wie weit die laufende Antwort ist
 
 
@@ -1111,30 +1112,37 @@ def zweitleser_pruefen(buch, scans):
     return zeile
 
 
-def modelltest(modell):
-    """Ein Modell liest eine Seite; Zeit, Tokens, Text und Fehler bleiben fuer die Oberflaeche stehen."""
-    buch, name = next(((k.parent.parent.relative_to(AUS).as_posix(), k.stem) for k in sorted(AUS.rglob("korrekturen/*.txt"))
-                       if k.parent.parent.relative_to(AUS).as_posix() in INFO), (None, None))
-    soll = korrektur(buch, name).read_text(encoding="utf-8") if buch else None
+def modelltest(modell, buch=None, name=None):
+    """Ein Modell liest eine Seite; Zeit, Tokens, Text und Fehler bleiben fuer die Oberflaeche stehen.
+    Ohne Seite nimmt er die erste korrigierte, sonst die erste ueberhaupt."""
+    if buch is None:
+        buch, name = next(((k.parent.parent.relative_to(AUS).as_posix(), k.stem) for k in sorted(AUS.rglob("korrekturen/*.txt"))
+                           if k.parent.parent.relative_to(AUS).as_posix() in INFO), (None, None))
     buch = buch or next((b for b in BUECHER if seitennamen(b)), None)
     if buch is None:
         raise ValueError("Zum Testen braucht es mindestens einen Scan")
     name = name or seitennamen(buch)[0]
+    k = korrektur(buch, name)
+    soll = k.read_text(encoding="utf-8") if k.exists() else None
     stamm, kurz = name.rsplit("_", 1)
     scan = QUELLE / buch / f"{stamm}.jpg"
     seite, bild = next((s, b) for k, s, b in haelften(scan, teile(buch, scan.name)) if k == kurz)
     vorher = dict(verbrauch().get(modell, {}))
     melde(schritt=2, text=f"Test: {modell}", buch=buch, seite=name, bild=bild)
-    start, text, fehler = time.time(), "", ""
+    start, text, fehler, d = time.time(), "", "", {"eintraege": []}
     try:
         prompt = prompt_fuer(buch, buch.split("/")[-1], INFO[buch].get("profil", "kirchenbuch"), scan.name, seite, name)
         with wofuer(aufgabe="test", buch=buch, seite=name):
-            text = klartext(frage_eins(modell, prompt, bild, versuche=1))
+            d = frage_eins(modell, prompt, bild, versuche=1)
+        text = klartext(d)
     except (SystemExit, Exception) as e:
         fehler = str(e)[:300]
     nachher = verbrauch().get(modell, {})
     einst.setdefault("tests", {})[modell] = {
-        "sek": round(time.time() - start), "token": nachher.get("aus", 0) - vorher.get("aus", 0), "text": text[:4000], "fehler": fehler,
+        "sek": round(time.time() - start, 1), "token": nachher.get("aus", 0) - vorher.get("aus", 0), "text": text[:30000], "fehler": fehler,
+        "ein": nachher.get("ein", 0) - vorher.get("ein", 0), "buch": buch, "name": name,
+        "unsicher": [u for e in d["eintraege"] for u in e.get("unsicher") or []], "eintraege": len(d["eintraege"]),
+        "warnungen": pruefe(d["eintraege"], buch.split("/")[-1]) if text else [],
         "aehnlich": aehnlich(text, soll) if soll and text else None, "seite": f"{buch.split('/')[-1]} / {name}",
         "wann": time.strftime("%d.%m.%Y %H:%M")}
     speichere_einst()
@@ -1334,6 +1342,7 @@ def verarbeite(pfad, ordner=None, nur=None, bis=None, einzeln=False):
                          f"# {buch} / {name}\n\n{klartext(d)}\n\n## Pruefhinweise\n" + "\n".join("- " + w for w in warn))
                 schreibe(ziel, json.dumps(d, ensure_ascii=False, indent=1))  # zuletzt = fertig
             fehler.unlink(missing_ok=True)
+            fertig(buch, name)
         except SeiteUnlesbar as e:  # nur diese Seite fehlt; sie bleibt sichtbar und wird beim naechsten Lauf wieder versucht
             fehler.parent.mkdir(exist_ok=True)
             fehler.write_text(str(e), encoding="utf-8")
