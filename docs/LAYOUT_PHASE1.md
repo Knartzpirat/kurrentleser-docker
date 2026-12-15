@@ -106,3 +106,19 @@ Ziel: Erkennung als reines, getestetes Modul; **noch keine Verdrahtung in die Le
 7. **Prüfen:** `kb.py selbsttest`, `messen.py selbsttest`, `test.py` (mit `libarchive-tools`) – alle müssen wie heute bestehen; Dokumentation in `docs/ARCHITEKTUR.md` ergänzen.
 
 Aufwand grob: Hilfsmodul + Detektor + Tests; die Spalten-/Überschrift-Heuristik ist der unsichere Teil und lässt sich erst mit echten Scans einstellen.
+
+## 9. Nachtrag nach den Antworten des Betreibers (15.12.2026)
+
+**Angaben:** Lokal läuft nur LightOnOCR-3-1B-Historic-German-Handwriting (andere Modelle lieferten kaum Ergebnisse). Leser 1 = LightOnOCR, Leser 2 = Claude Sonnet 5.5, Schiedsrichter = Claude Opus. Bereits gelesene Bücher sollen neu verarbeitet werden können und über einen Versionsstand wiederherstellbar sein.
+
+**Folgen aus dem Code (nicht gemessen):**
+- LightOnOCR ist ein reiner OCR-Leser (`nur_text`): bekommt nur das Bild und liefert *einen* Eintrag mit dem ganzen Text (kb.py:662). Ist er Leser 1, gilt er als Ergebnis (`d = lesungen[0]`), und der günstige Weg „nur Abweichungen“ greift nicht (1 Eintrag gegen viele, `schlichte`): der Schiedsrichter schreibt die ganze Seite. Der Zweig „OCR als 2. Leser“ ist für die jetzige Reihenfolge nicht gebaut. Das gehört vor Phase 5 geklärt.
+- OCR-Leser lesen Spalten schlecht (Kommentar kb.py:1354). Spaltenbilder helfen genau hier; gleichzeitig sinkt dadurch vermutlich die Zahl der Schiedsrichter-Fälle (Lesereihenfolge). Beides ist zu messen.
+- Qwen3-VL liefert laut Betreiber kaum Ergebnisse; Layout-KI (Phase 3) ist dadurch voraussichtlich nur Zugabe und standardmäßig aus. Läuft nur ein Modell in LM Studio, würde ein zweites Modell das Lesemodell verdrängen (`lmstudio_laden`).
+- **Versionsstand gibt es teilweise:** `register.versioniere` und `gui.ablegen` legen Alt-Fassungen unter `versionen/<seite>/<zeit>-<grund>/` ab, „Neu scannen“ schreibt nach `neu/` und `gui._entscheide` übernimmt oder verwirft. **Es gibt aber kein Zurückholen** einer Version, und `versioniere` lässt Seiten mit Handkorrektur liegen. Neu zu bauen: Wiederherstellen (aktuelle Fassung zuerst als „ersetzt“ ablegen, dann gewählte zurückkopieren, Korrekturen unberührt), Neuverarbeitung je Buch über `neu/` mit Vergleich, und je Scan der Layout-Stand („alt“ 57/43 oder „auto“ plus Version), damit Bild, PDF und Vorschau zur gelesenen Fassung passen.
+
+**Beispielbilder (13 Scans, privat, nur im Sitzungsordner, nicht im Repo):**
+- 6584–7828 × 3608–6176 px (bis ~48 MP, 8–14 MB). `haelften` dekodiert aktuell voll in RGB (~140 MB je Scan, 3 parallel); die Analyse muss verkleinert laden (`draft`).
+- Alle 13 stuft `doppelseite()` als Doppelseite ein. Der Falz liegt nicht immer in der Mitte (ca. 49 % bis 54 %, Buchrücken/Hintergrund links bei den breiten Aufnahmen); fester 57/43-Schnitt schneidet dort zufällig passend, ist aber nicht abgesichert.
+- Störungen für Profile/Schwellen: diagonales Wasserzeichen „ELKIO-A“, Siegel/Stempel, Finger/Daumenhalter, schwarze Ränder, Seitenzahlen in den Ecken.
+- Typen: zweispaltig je Seite (Bild_0009, 0034 u. a. = vier Spalten je Scan), einspaltige Akten (0005, 0011), fast leere Seiten mit Kopfzeile (0016).
