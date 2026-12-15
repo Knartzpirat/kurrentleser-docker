@@ -15,6 +15,7 @@ Liest alte Handschriften (Kirchenbücher) mit KI. Sprache im Code und in der Obe
 
     python app/kb.py selbsttest
     python app/messen.py selbsttest
+    python app/layout_detector.py selbsttest
     python test.py
 
 Änderungen am Lesen (Prompt, Bild, Modell) zusätzlich mit `app/messen.py` gegen geprüfte Seiten messen.

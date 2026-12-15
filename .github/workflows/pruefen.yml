@@ -11,6 +11,7 @@ jobs:
       - run: docker build -t kurrentrixx:lokal .
       - run: docker run --rm kurrentrixx:lokal python kb.py selbsttest
       - run: docker run --rm kurrentrixx:lokal python messen.py selbsttest
+      - run: docker run --rm kurrentrixx:lokal python layout_detector.py selbsttest
       - run: docker run --rm -v "$PWD:/repo:ro" kurrentrixx:lokal python /repo/test.py
       - run: bash -n unraid/install.sh
       # Unraid holt sich von hier die Updates; nur was die Tests besteht, wird veroeffentlicht

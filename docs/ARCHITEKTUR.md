@@ -75,6 +75,7 @@ Jahrzehnte, viele Namen und Zahlen. Alternativ Textdateien `<Ordner>/<Buch>/<Sei
 
     python app/kb.py selbsttest
     python app/messen.py selbsttest
+    python app/layout_detector.py selbsttest
     python test.py
 
 ## 12. Messen
@@ -82,3 +83,10 @@ Im Container: `python messen.py bestand`. Neue Variante:
 `python messen.py lauf --variante v.json --nach /config/messung --ja` mit z. B. `{"optionen": {"schiedsrichter": "ganz"}}`.
 Ergebnis in `bericht.json`: CER, WER, Namen, Zahlen, Anfragen, Tokens, Zeit, Tokens je richtigem Wort.
 **Bisher gibt es keine Messergebnisse zur Qualität**, weil noch keine geprüften Seiten vorliegen.
+
+## 13. Layout-Erkennung (in Arbeit, noch nicht im Lesepfad)
+`app/bild.py` (OpenCV-Import an einer Stelle, Laden grosser Scans verkleinert) und `app/layout_detector.py`
+(`erkenne(pfad)` -> Typ, Falz, Spalten, Ueberschrift, Randnotizen, Konfidenz). Nichts davon wird beim Lesen benutzt:
+`kb.haelften` schneidet weiter fest 57/43. Ohne OpenCV antwortet `erkenne` mit Typ "unklar".
+Kommandozeile: `python app/layout_detector.py <Scan oder Ordner> --bilder <Ordner>` schreibt Kontrollbilder.
+Stand und bekannte Grenzen: `docs/LAYOUT_PHASE2.md`. Plan und Risiken: `docs/LAYOUT_PHASE1.md`.
